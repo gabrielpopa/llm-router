@@ -1,0 +1,96 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+root=$(pwd -P)
+label=local.llm-router
+domain=gui/$(id -u)
+job=$domain/$label
+plist="$HOME/Library/LaunchAgents/$label.plist"
+log="$root/router.log"
+usage='Usage: ~/router/service install|start|stop|restart|status|logs|uninstall'
+case "${1:-}" in
+  help|-h|--help|'') echo "$usage"; exit 0 ;;
+esac
+if [ "$(uname)" != Darwin ]; then echo "This service requires macOS." >&2; exit 1; fi
+
+loaded() { launchctl print "$job" >/dev/null 2>&1; }
+installed() {
+  if [ ! -f "$plist" ]; then echo "Not installed. Run ~/router/service install." >&2; exit 1; fi
+  if [ "$(plutil -extract WorkingDirectory raw "$plist")" != "$root" ]; then
+    echo "LaunchAgent belongs to another directory." >&2; exit 1
+  fi
+}
+preflight() {
+  node --env-file=.env --input-type=module -e '
+    import {loadRoutes,createRouter} from "./router.mjs";
+    createRouter(loadRoutes(process.env.ROUTES_FILE || "routes.json"), process.env);'
+}
+show_status() {
+  installed
+  if ! loaded; then echo "Router stopped"; return 1; fi
+  launchctl print "$job" | awk '/^[[:space:]](state|pid|runs|last exit code) = / {print $0}'
+  node --env-file=.env --input-type=module -e '
+    let host = process.env.ROUTER_HOST || "127.0.0.1";
+    if (host === "0.0.0.0") host = "127.0.0.1";
+    if (host.includes(":")) host = "[" + (host === "::" ? "::1" : host) + "]";
+    const url = "http://" + host + ":" + (process.env.ROUTER_PORT || 8787);
+    try {
+      const r = await fetch(url + "/health", {redirect: "error", signal: AbortSignal.timeout(4500),
+        headers: {authorization:"Bearer " + process.env.ROUTER_API_KEY}});
+      if (!r.ok) throw Error("HTTP " + r.status);
+      const info = await r.json();
+      if (info.service !== "llm-router") throw Error("Unexpected service");
+      console.log(url, "running for", info.uptime, "seconds");
+      console.log(info.routes.filter(r => r.status === "ONLINE").length + "/" + info.routes.length,
+        "routes online. Run ~/router/routes status for details.");
+    } catch (e) { console.error("Router health check failed:", e.message); process.exitCode = 1; }'
+}
+start_job() {
+  installed
+  preflight
+  if ! loaded; then launchctl bootstrap "$domain" "$plist"; fi
+  sleep 1
+  show_status
+}
+stop_job() {
+  installed
+  if loaded; then launchctl bootout "$job"; fi
+  echo "Router stopped until start or next login."
+}
+
+case "$1" in
+  install)
+    preflight
+    if [ ! -e "$plist" ]; then
+      if loaded; then echo "Job already exists." >&2; exit 1; fi
+      umask 077
+      mkdir -p "$HOME/Library/LaunchAgents"
+      node --input-type=module - "$plist" "$label" "$root" "$log" <<'JS'
+import { writeFileSync } from 'node:fs';
+const [file, label, root, log] = process.argv.slice(2);
+const str = s => '<string>' + s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;') + '</string>';
+const args = [process.execPath, '--env-file=.env', 'router.mjs', '--monitor'];
+writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>Label</key>${str(label)}
+  <key>WorkingDirectory</key>${str(root)}
+  <key>ProgramArguments</key><array>${args.map(str).join('')}</array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key>${str(log)}
+  <key>StandardErrorPath</key>${str(log)}
+</dict></plist>
+`, { flag: 'wx', mode: 0o600 });
+JS
+      plutil -lint "$plist"
+    fi
+    start_job ;;
+  start) start_job ;;
+  stop) stop_job ;;
+  restart) preflight; stop_job; sleep 1; start_job ;;
+  status) show_status ;;
+  logs) tail -n 60 "$log" ;;
+  uninstall) stop_job; unlink "$plist"; echo "Login startup removed." ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac

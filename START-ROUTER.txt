@@ -1,0 +1,110 @@
+Starting the model router on macOS
+
+Pi provider: router
+Local API: http://127.0.0.1:8787/v1
+Dashboard: http://127.0.0.1:8787/
+
+Use the dashboard to check current requests, server health, speed and
+history. To add, edit or remove a route in the browser, get a 10-minute
+edit code in Terminal with ~/router/routes unlock
+
+Performance history
+
+~/router/routes stats
+~/router/routes stats 1h
+~/router/routes stats 7d
+~/router/routes stats 30d --json
+
+Default period is 24 hours. History is kept locally for 30 days.
+A dash means the server did not supply enough data for a measurement.
+
+The router is installed as a macOS LaunchAgent. It starts when you log in
+and restarts automatically if it exits. No terminal needs to stay open.
+
+Run these commands from any terminal
+
+~/router/service status
+~/router/routes status
+~/router/routes status --json
+~/router/service logs
+~/router/service restart
+~/router/service stop
+~/router/service start
+
+Stop lasts until you start it again or log back in.
+To disable login startup, run ~/router/service uninstall
+To restore it, run ~/router/service install
+
+The service checks the model lists every minute and records changes in
+~/router/router.log. The routes status command checks them immediately.
+Latency measures the model list request. No test prompt is sent.
+
+In Pi, open /model and select router/ryzen/<model> or router/maya/<model>.
+Run pi --list-models router in Terminal to see the current IDs.
+After a model swap, open /model and select the new ID.
+Run /model-loaded to see the current model and context size.
+Loading another single chat model on either server needs no router restart.
+Only reachable servers with one identifiable chat model appear in /model-loaded.
+Neither startup method automatically restarts the router after a reboot.
+
+Manage routes from any terminal
+
+~/router/routes
+~/router/routes list
+~/router/routes add laptop
+~/router/routes edit maya
+~/router/routes remove laptop
+
+The first command opens the menu. Use your own route ID in place of laptop.
+Enter a host:port or URL, then enter the API key at the hidden prompt.
+Choose auto to follow the loaded model or enter a fixed model ID.
+Press Enter to keep a default. Use Ctrl+C to cancel.
+Changes apply on the next request. Open /model in Pi to refresh the list.
+
+Model capabilities
+
+~/router/routes status
+~/router/routes profile maya
+~/router/routes profile ryzen qwen3.8-flash-next-iq3_xxs
+
+A question mark in status means unknown. Profile settings apply only to
+the selected server and model. Press Enter to keep a value or type auto
+to reset it. Open /model in Pi to refresh after changes.
+
+Smart routing in Pi
+
+Open /model and select router/auto, router/fast, router/coding,
+router/vision, router/reasoning, router/large-context or router/local-only.
+Use router/ryzen/<model> or router/maya/<model> to pin a server instead.
+When two members host the same model, router/pool/<model> balances requests.
+The Clients tab shows usage. Recent requests shows the selected server.
+
+Edit ~/router/routing.json to change members, coding preference, fallback,
+concurrency and queue limits. The defaults are 2 active and 8 waiting
+requests per server, with up to 30 seconds in each queue.
+
+Extra client keys (optional)
+
+~/router/keys list
+~/router/keys add laptop ryzen,maya 60
+
+This example allows both servers at 60 requests per minute. Save the key
+when shown. Use ~/router/keys --help for editing, rotation and revocation.
+Your current Pi key continues to work.
+
+Remote model management
+
+Open http://127.0.0.1:8787/ and click Library on Maya or Ryzen.
+To view installed configurations in Terminal, run
+
+~/router/routes library maya
+~/router/routes library ryzen
+
+For changes, get the 10-minute edit code with ~/router/routes unlock
+Maya supports switching configurations and changing the loaded context.
+Ryzen exposes load and unload for its configured model.
+
+Use New preset to save sampling settings and a maximum output size.
+Select Load on demand only if you want a primary-key request to be able
+to switch the running model. This affects other users of that server.
+For a preset named work on Maya, open /model and select router/maya/@work.

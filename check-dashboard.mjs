@@ -1,0 +1,125 @@
+import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { once } from 'node:events';
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { openStats } from './stats.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+const {chromium}=createRequire(import.meta.url)('playwright');
+const cwd=mkdtempSync(join(tmpdir(),'router-browser-'));
+const write=(k,v)=>writeFileSync(join(cwd,k),v);
+let loaded=true;
+const upstream=http.createServer((req,res)=>{
+  const model='deepseek-v4.1-flash-1214';
+  const send=data=>res.end(JSON.stringify(data));
+  if(req.url==='/props')return send({build_info:'Strata ds4-0.1'});
+  if(req.url==='/health')return send({status:'ok',model,max_context:262144});
+  if(req.url==='/metrics')return send({live:{state:'idle'}});
+  if(req.url==='/api/models')return send({loaded,restarts:true,can_unload:true,models:[
+    {file:'one.json',model,quant:'Maya-S',running:true,ok:true,settings:{context:262144},context_range:{min:4096,max:1048576}},
+    {file:'two.json',model:'glm-5.3-flash',quant:'EXL3-3.05bpw',ok:true,settings:{context:131072}},
+    {file:'three.json',model:'deepseek-v4.1-flash',quant:'Maya-S',ok:false,settings:{context:65536}},
+    {file:'four.json',model:'glm-5.3-flash',quant:'Maya-S24',ok:true,settings:{context:262144}}
+  ]});
+  if(req.url==='/models/unload'){loaded=false;return send({success:true});}
+  if(req.url==='/models/load'){loaded=true;return send({success:true});}
+  if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'deepseek-v4.1-flash-1214',context_length:262144,capabilities:{vision:true,reasoning:true,tools:true}}]}));
+  res.writeHead(404).end();
+});
+upstream.listen(0,'127.0.0.1');
+await once(upstream,'listening');
+const baseUrl='http://127.0.0.1:'+upstream.address().port+'/v1';
+write('.env','ROUTER_API_KEY=client\nUP=private-test\n');
+write('.dashboard-code','demo-code');
+const route={id:'maya',baseUrl,keyEnv:'UP',followLoaded:true,contextWindow:128000,maxTokens:32000};
+write('routes.json',JSON.stringify([route,{...route,id:'ryzen',baseUrl:'http://127.0.0.1:1/v1'}]));
+const dbPath=join(cwd,'router.sqlite');
+openStats(dbPath).close();
+const db=new DatabaseSync(dbPath);
+const insert=db.prepare('insert into requests(started,route,model,status,duration,first_ms,input,output,speed) values(?,?,?,?,?,?,?,?,?)');
+for(let i=0;i<24;i++)for(let n=0;n<Math.round(7+5*Math.sin(i/2)+i%3);n++){
+  insert.run(Date.now()-(i+0.5)*3600000, n%2?'ryzen':'maya',n%2?'qwen3.8-flash-next-iq3_xxs':'deepseek-v4.1-flash-1214',
+    i===2&&n===2?502:200,6040,420,150,272,48.4);
+}
+db.close();
+const server=spawn(process.execPath,['--env-file=.env',join(process.cwd(),'router.mjs')],{cwd,env:{PATH:process.env.PATH,HOME:cwd,ROUTER_PORT:'0'}});
+let browser;
+try{
+  const [line]=await once(server.stdout,'data',{signal:AbortSignal.timeout(6000)});
+  browser=await chromium.launch({channel:'chrome',headless:true});
+  const page=await browser.newPage({viewport:{width:1350,height:940}});
+  page.setDefaultTimeout(5000);
+  const errors=[];
+  page.on('pageerror',e=>{errors.push(e.message); console.error(e.message);});
+  await page.goto('http://'+line.toString().split(' ')[2]);
+  await page.waitForSelector('.server');
+  await page.waitForSelector('td');
+  await page.screenshot({path:'/tmp/router-phase3.png',fullPage:true});
+  await page.getByText('7d',{exact:true}).click();
+  await page.getByText('Every 6 hours').waitFor();
+  await page.getByText('Clients',{exact:true}).click();
+  await page.getByText('primary',{exact:true}).waitFor();
+  await page.getByText('Recent requests').click();
+  await page.getByText('Started',{exact:true}).waitFor();
+  await page.getByText('Test',{exact:true}).first().click();
+  await page.locator('#alert').filter({hasText:'ONLINE'}).waitFor();
+  await page.getByText('Library',{exact:true}).first().click();
+  const lib=page.locator('#library');
+  await lib.getByText('Loaded',{exact:true}).waitFor();
+  await page.screenshot({path:'/tmp/router-library.png'});
+  await lib.getByText('New preset',{exact:true}).first().click();
+  await lib.locator('[name=preset]').fill('work');
+  await lib.locator('[name=temperature]').fill('0.25');
+  await lib.locator('[name=code]').fill('demo-code');
+  await lib.getByText('Confirm save preset').click();
+  await lib.getByText('maya/@work').waitFor();
+  await lib.getByText('Remove',{exact:true}).click();
+  await lib.locator('[name=code]').fill('demo-code');
+  await lib.getByText('Confirm remove preset').click();
+  await lib.getByText('Unload',{exact:true}).waitFor();
+  await lib.getByText('Unload',{exact:true}).click();
+  await lib.locator('[name=code]').fill('demo-code');
+  await lib.getByText('Confirm unload').click();
+  await lib.getByText('Unloaded',{exact:true}).waitFor();
+  assert.equal(loaded,false);
+  await lib.getByText('Load',{exact:true}).click();
+  await lib.locator('[name=code]').fill('demo-code');
+  await lib.getByText('Confirm load').click();
+  await lib.getByText('Loaded',{exact:true}).waitFor();
+  assert.equal(loaded,true);
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await lib.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await page.setViewportSize({width:1350,height:940});
+  await page.click('#library-close');
+  await page.click('#add');
+  for(const [name,value] of Object.entries({id:'extra',baseUrl,token:'secret-extra',code:'demo-code'}))
+    await page.fill('input[name="'+name+'"]',value);
+  await page.click('#submit');
+  await page.getByText('extra',{exact:true}).waitFor();
+  const edit=id=>page.locator('.server').filter({hasText:id}).getByText('Edit').click();
+  await edit('extra');
+  assert.equal(await page.inputValue('[name=token]'),'');
+  await page.fill('[name=id]','changed');
+  await page.fill('[name=code]','demo-code');
+  await page.click('#submit');
+  await page.getByText('changed',{exact:true}).waitFor();
+  await edit('changed');
+  await page.click('#remove');
+  await page.fill('[name=code]','demo-code');
+  await page.click('#submit');
+  await page.getByText('changed',{exact:true}).waitFor({state:'detached'});
+  assert.equal(JSON.parse(readFileSync(join(cwd,'routes.json'))).length,2);
+  assert.ok(!readFileSync(join(cwd,'.env'),'utf8').includes('secret-extra'));
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
+  assert.deepEqual(errors,[]);
+  console.log('Chrome passed: model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+} finally {
+  await browser?.close();
+  server.kill();
+  upstream.close();
+  rmSync(cwd,{recursive:true,force:true});
+}

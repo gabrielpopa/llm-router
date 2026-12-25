@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+routes.json
+pi-models.json
+router.log
+router.pid
+routes.json.tmp-*
+
+router.sqlite*
+.dashboard-code*
+.clients.json*
+
+.router.lock

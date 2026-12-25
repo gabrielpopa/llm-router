@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Router · Overview</title>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header><div class="wrap row">
+<div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#414bd9"/><path d="M8 18h5c6 0 4-9 10-9h4M13 18c6 0 4 9 10 9h4" stroke="white" stroke-width="2.5"/><g fill="white"><circle cx="9" cy="18" r="3"/><circle cx="26" cy="9" r="3"/><circle cx="26" cy="27" r="3"/></g></svg>Model Router</div>
+<div class="row right"><span id="endpoint"></span><span id="live" role="status">Connecting</span></div>
+</div></header>
+<main class="wrap">
+<div class="row heading"><h1>Overview</h1>
+<div class="row"><div id="ranges" class="switch" aria-label="Reporting period">
+<button>1h</button><button class="on">24h</button><button>7d</button><button>30d</button></div>
+<button id="refresh" title="Refresh dashboard" aria-label="Refresh dashboard"><svg width="17" height="17" viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8 8 0 1 0-1.6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div></div>
+<div id="alert" role="alert"></div>
+<section id="metrics" class="panel"></section>
+<div class="grid">
+<section class="panel chart">
+<div class="row"><h2>Activity</h2><select id="measure" aria-label="Chart metric"><option value="requests">Requests</option><option value="output">Output tokens</option><option value="speed">Tokens per second</option><option value="first_ms">First token (ms)</option><option value="errors">Errors</option></select></div>
+<div id="plot"></div><div id="labels" class="row"></div>
+<div class="row chartfoot"><span id="unit"></span><span id="tooltip"></span></div>
+</section>
+<section class="panel servers"><div class="row"><h2>Servers <small id="count"></small></h2><button id="add" class="primary">＋ Add route</button></div>
+<div id="servers"><p>Checking servers…</p></div></section>
+</div>
+<section class="panel bottom">
+<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button></nav>
+<div id="table"></div>
+</section>
+<footer class="row"><span>Local history · 30 days</span><span id="stamp"></span></footer>
+</main>
+<dialog id="dialog"><form id="form" autocomplete="off">
+<div class="row"><h2 id="title"></h2><button type="button" id="close" aria-label="Close">✕</button></div>
+<div id="fields">
+<label>Route ID<input name="id" required pattern="[a-zA-Z0-9._\-]+" placeholder="laptop"></label>
+<label>Server URL<input name="baseUrl" required placeholder="192.168.1.25:8080"></label>
+<label>Upstream API key<input name="token" autocomplete="new-password" type="password"></label>
+<label>Model ID<input name="model" placeholder="auto" required></label>
+<small>Use auto to follow the loaded model.</small>
+<div class="row"><label>Context tokens<input type="number" min="1" name="contextWindow" required></label>
+<label>Max output tokens<input type="number" min="1" name="maxTokens" required></label></div>
+</div>
+<p id="warning" hidden>Removing this route also deletes its unshared upstream key. Request history is retained.</p>
+<label>Edit code<input type="password" name="code" required autocomplete="off"></label>
+<small>Run <code>~/router/routes unlock</code> in Terminal.</small>
+<p role="alert" id="error"></p>
+<div class="row"><button id="remove" type="button">Remove route</button><button id="submit" class="primary">Save route</button></div>
+</form></dialog>
+<dialog id="library" aria-labelledby="library-title">
+<div class="row"><h2 id="library-title">Model library</h2><button id="library-close" aria-label="Close library">✕</button></div>
+<p id="library-info"></p><div id="library-content"></div>
+<p id="library-notice" role="status"></p>
+<div id="library-footer" class="row"><small>Server inventory</small><button id="library-refresh">Refresh</button></div>
+</dialog>
+</body></html>

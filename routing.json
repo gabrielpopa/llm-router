@@ -1,0 +1,8 @@
+{
+  "members": ["ryzen", "maya"],
+  "coding": ["ryzen", "maya"],
+  "fallback": true,
+  "concurrency": 2,
+  "queue": 8,
+  "waitMs": 30000
+}

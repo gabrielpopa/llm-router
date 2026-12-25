@@ -1,0 +1,18 @@
+[
+  {
+    "id": "local-code",
+    "baseUrl": "http://192.168.1.10:8080/v1",
+    "model": "coder",
+    "keyEnv": "LLAMA_A_KEY",
+    "contextWindow": 32768,
+    "maxTokens": 4096
+  },
+  {
+    "id": "local-chat",
+    "baseUrl": "http://192.168.1.11:8080/v1",
+    "model": "assistant",
+    "keyEnv": "LLAMA_B_KEY",
+    "contextWindow": 32768,
+    "maxTokens": 4096
+  }
+]
