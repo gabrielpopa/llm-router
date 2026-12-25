@@ -177,7 +177,7 @@ export function createRouter(routes, env, file, options = {}) {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
-          file,stats:options.stats,manager,target:id=>{
+          file,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
           return targets.get(id);
         },health:id=>{

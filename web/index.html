@@ -25,6 +25,12 @@
 </div>
 <section class="panel bottom">
 <nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button></nav>
+<div id="key-panel" hidden>
+<div class="row"><h2>API keys</h2><button class="primary" id="new-key" disabled>＋ Generate key</button></div>
+<p>Client keys only. The primary key is managed in .env.</p>
+<div id="key-list"></div><p id="key-status" role="status"></p>
+<h2>Client usage</h2>
+</div>
 <div id="table"></div>
 </section>
 <footer class="row"><span>Local history · 30 days</span><span id="stamp"></span></footer>
@@ -51,5 +57,30 @@
 <p id="library-info"></p><div id="library-content"></div>
 <p id="library-notice" role="status"></p>
 <div id="library-footer" class="row"><small>Server inventory</small><button id="library-refresh">Refresh</button></div>
+</dialog>
+<dialog id="key-dialog" aria-labelledby="key-title">
+<div class="row"><h2 id="key-title"></h2><button id="key-close" aria-label="Close key manager">✕</button></div>
+<form id="key-form" autocomplete="off">
+<div id="key-settings">
+<label>Client name<input name="client" required maxlength="64" pattern="[a-zA-Z0-9._\-]+" placeholder="pi-mac"></label>
+<label>Requests per minute<input name="rpm" type="number" min="0" required value="0"></label>
+<small>0 allows unlimited requests.</small>
+<h3 class="subhead">Route access</h3>
+<small>Leave the model blank to follow model changes. Enter an exact model ID to restrict access.</small>
+<div id="key-grants"></div>
+<button type="button" id="add-grant">＋ Add route access</button>
+</div>
+<p id="key-warning"></p>
+<label>Edit code<input name="code" type="password" required autocomplete="off"></label>
+<small>Run <code id="key-command"></code> in Terminal.</small>
+<p role="alert" id="key-error"></p>
+<button class="primary" id="key-submit">Generate key</button>
+</form>
+<div id="key-result" hidden>
+<p>Copy this key now. You won't be able to view it again.</p>
+<input id="key-value" readonly aria-label="New API key" autocomplete="off">
+<div class="actions"><button id="copy-key" class="primary">Copy key</button><button id="key-done">Done</button></div>
+<p id="copy-status" role="status"></p>
+</div>
 </dialog>
 </body></html>

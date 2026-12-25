@@ -32,34 +32,87 @@ Use ryzen/model-id to restrict a grant to one exact model. 0 means unlimited.`;
 function main() {
   const [cmd='list',name,spec,rpm,extra] = process.argv.slice(2);
   if (['--help','help','-h'].includes(cmd)) return console.log(usage);
-  const items = clients();
   if (cmd==='list') {
+    const items = clients();
     if (!items.length) return console.log('No extra client keys.\n'+usage);
     return console.table(items.map(({name,grants,rpm})=>({
       Client:name, Routes:grants.map(g=>g.id+(g.model?'/'+g.model:'')).join(', '), RPM:rpm||'unlimited'
     })));
   }
-  if (!['add','edit','rotate','revoke'].includes(cmd) || !name || name==='primary' ||
-      !/^[\w.-]{1,64}$/.test(name) || extra) throw Error(usage);
+  if (extra || (!['add','edit'].includes(cmd) && spec!==undefined) || rpm==='') throw Error(usage);
+  const grants=spec?.split(',').map(scope=>{
+    const id=scope.split('/')[0];
+    return {id,model:scope.slice(id.length+1) || (scope===id ? undefined : '')};
+  });
+  const {key}=changeClient(file,process.env.ROUTES_FILE || 'routes.json',
+    {action:cmd,name,grants,rpm:rpm===undefined?undefined:Number(rpm)});
+  console.log('Saved client changes for '+name);
+  if (key) console.log('Copy this key now. It is shown only once.\n'+key);
+}
+
+export class ClientError extends Error {}
+function snapshot(file,routeFile) {
+  const items=clients(file);
+  const routes=validateRoutes(JSON.parse(readFileSync(routeFile,'utf8')));
+  const version=digest(JSON.stringify([items,routes])).toString('hex');
+  return {items,routes,version};
+}
+
+export function clientList(file,routeFile) {
+  const {items,routes,version}=snapshot(file,routeFile);
+  return {version,routes:routes.map(({id,model})=>({id,model})),
+    clients:items.map(({name,rpm,grants})=>({name,rpm,
+      grants:grants.map(({id,model,url})=>({id,model,
+        stale:!routes.some(r=>r.id===id && r.baseUrl===url)}))
+    }))
+  };
+}
+
+export function changeClient(file,routeFile,input,checkVersion=false) {
+  const lock=file+'.lock';
+  try { writeFileSync(lock,'',{flag:'wx',mode:0o600}); }
+  catch(e) {
+    if(e.code==='EEXIST') throw new ClientError('Another key change is in progress. Retry shortly.');
+    throw e;
+  }
+  try {
+    // CLI revocation and rotation must work even when routes.json needs repair.
+    if (!checkVersion && ['revoke','rotate'].includes(input.action))
+      return saveClient(file,clients(file),[],input);
+    const {items,routes,version}=snapshot(file,routeFile);
+    if(checkVersion && input.version!==version)
+      throw new ClientError('Keys or routes changed. Close this form and refresh the list.');
+    return saveClient(file,items,routes,input);
+  } finally { unlinkSync(lock); }
+}
+
+function saveClient(file,items,routes,{action:cmd,name,grants,rpm}) {
+  if (!['add','edit','rotate','revoke'].includes(cmd)) throw new ClientError('Unknown key action.');
+  if (typeof name!=='string' || name==='primary' || !/^[\w.-]{1,64}$/.test(name))
+    throw new ClientError('Choose a valid client name. The name primary is reserved.');
   let item = items.find(c=>c.name===name);
   if (cmd==='add') {
-    if (item) throw Error('Client exists. Use edit or rotate.');
+    if (item) throw new ClientError('Client exists. Use edit or rotate.');
     item={name,rpm:0};
     items.push(item);
-  } else if (!item) throw Error('Unknown client');
+  } else if (!item) throw new ClientError('Unknown client');
   if (cmd==='add' || cmd==='edit') {
-    if (!spec) throw Error(usage);
-    const routes=validateRoutes(JSON.parse(readFileSync(process.env.ROUTES_FILE || 'routes.json','utf8')));
-    item.grants=spec.split(',').map(scope=>{
-      const id=scope.split('/')[0], model=scope.slice(id.length+1);
+    if (!Array.isArray(grants) || !grants.length) throw new ClientError('Select at least one route.');
+    item.grants=grants.map(grant=>{
+      const {id,model}=grant || {};
       const route=routes.find(r=>r.id===id);
-      if (!route || (scope!==id && !model.trim()) || (model && route.model && model!==route.model))
-        throw Error('Invalid route or model: '+scope);
-      return {id,url:route.baseUrl,model:model || undefined};
+      if (!route || (model!==undefined && (typeof model!=='string' || !model.trim() ||
+          (route.model && model!==route.model)))) throw new ClientError('Invalid route or model.');
+      return {id,url:route.baseUrl,model};
     });
-    item.rpm=Number(rpm ?? item.rpm);
-    if (!Number.isSafeInteger(item.rpm) || item.rpm<0) throw Error('Invalid request limit');
-  } else if (spec) throw Error(usage);
+    for (const grant of item.grants) {
+      if (item.grants.some(other=>other!==grant && other.id===grant.id &&
+          (!other.model || other.model===grant.model)))
+        throw new ClientError('Remove overlapping grants for the same route.');
+    }
+    if (rpm!==undefined) item.rpm=rpm;
+    if (!Number.isSafeInteger(item.rpm) || item.rpm<0) throw new ClientError('Invalid request limit');
+  }
   let key;
   if (cmd==='add'||cmd==='rotate') {
     key='lr_'+randomBytes(32).toString('base64url');
@@ -69,18 +122,10 @@ function main() {
   const temp=file+'.'+process.pid;
   writeFileSync(temp, JSON.stringify(items,null,2)+'\n',{mode:0o600,flag:'wx'});
   renameSync(temp,file);
-  console.log('Saved client changes for '+name);
-  if (key) console.log('Copy this key now. It is shown only once.\n'+key);
+  return {ok:true,key};
 }
+
 if (import.meta.main) {
-  const lock=file+'.lock';
-  let locked=false;
-  try {
-    if (['add','edit','rotate','revoke'].includes(process.argv[2])) {
-      writeFileSync(lock,'',{flag:'wx',mode:0o600});
-      locked=true;
-    }
-    main();
-  } catch(e) { console.error(e instanceof SyntaxError?'Invalid configuration':e.message);process.exitCode=1; }
-  finally { if (locked) unlinkSync(lock); }
+  try { main(); }
+  catch(e) { console.error(e instanceof SyntaxError?'Invalid configuration':e.message);process.exitCode=1; }
 }

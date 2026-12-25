@@ -159,7 +159,7 @@ async function health(){
   }catch{$('alert').textContent='Server checks failed. Retrying shortly.';}
   finally{pendingHealth=false;}
 }
-function refresh(){refreshStats();health();}
+function refresh(){refreshStats();health();if(tab===3)loadKeys();}
 $('refresh').onclick=refresh;
 $('measure').onchange=chart;
 $('ranges').onclick=e=>{
@@ -167,7 +167,7 @@ $('ranges').onclick=e=>{
   pick($('ranges'),e.target);range=e.target.textContent;refreshStats();
 };
 const nav=document.querySelector('nav');
-[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;if(stats) renderTable();});
+[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;if(i===3)loadKeys();if(stats) renderTable();});
 
 const form=$('form'), f=form.elements;
 function editor(route){
@@ -368,3 +368,117 @@ function operation(action,label,m,name){
   };
 }
 lib.addEventListener('cancel',e=>{if(pendingChange)e.preventDefault();});
+
+const keyDialog=$('key-dialog'), keyForm=$('key-form'), keyFields=keyForm.elements;
+const keyLabels={add:'Generate key',edit:'Save changes',rotate:'Rotate key',revoke:'Revoke key'};
+let keyData,keySequence=0,keyPending=false;
+async function loadKeys(message=''){
+  const sequence=++keySequence;
+  $('new-key').disabled=true;
+  $('key-status').textContent='Loading keys…';
+  $('key-list').replaceChildren();
+  try{
+    const data=await api('keys');
+    if(sequence!==keySequence)return;
+    keyData=data;
+    $('new-key').disabled=!data.routes.length;
+    for(const client of data.clients){
+      const row=node('div',null,'key-row'), info=node('div'), actions=node('div',null,'actions');
+      const scopes=client.grants.map(g=>g.id+(g.model?'/'+g.model:'')+(g.stale?' (route changed)':''));
+      info.append(node('h3',client.name),node('small',scopes.join(', ')+' · '+
+        (client.rpm?num(client.rpm)+' req/min':'Unlimited')));
+      for(const action of ['edit','rotate','revoke']){
+        actions.append(control({edit:'Configure',rotate:'Rotate',revoke:'Revoke'}[action],
+          ()=>openKey(action,client),action==='revoke'?'danger':''));
+      }
+      row.append(info,actions);
+      $('key-list').append(row);
+    }
+    $('key-status').textContent=message || (!data.routes.length?'Add a route to generate keys.':
+      data.clients.length?'':'No client keys yet.');
+  }catch(e){if(sequence===keySequence)$('key-status').textContent=e.message;}
+}
+function addGrant(routes,grant={}){
+  const row=node('div',null,'grant-row'), select=node('select'), model=node('input');
+  select.setAttribute('aria-label','Allowed route');
+  select.required=true;
+  select.append(new Option('Select route',''));
+  for(const route of routes)select.append(new Option(route.id,route.id));
+  select.value=grant.stale?'':grant.id || '';
+  model.value=grant.model || '';
+  model.setAttribute('aria-label','Exact model ID');
+  function hint(){model.placeholder=routes.find(r=>r.id===select.value)?.model || 'All models';}
+  select.onchange=hint;
+  hint();
+  const remove=control('✕',()=>row.remove());
+  remove.setAttribute('aria-label','Remove route access');
+  row.append(select,model,remove);
+  $('key-grants').append(row);
+}
+function openKey(action,client){
+  const {routes,version}=keyData;
+  const settings=action==='add'||action==='edit';
+  keyForm.reset();
+  keyForm.hidden=false;
+  $('key-result').hidden=true;
+  $('key-error').textContent='';
+  $('key-title').textContent=action==='add'?'Generate client key':
+    (action==='edit'?'Configure':action==='rotate'?'Rotate':'Revoke')+' · '+client.name;
+  $('key-settings').hidden=!settings;
+  keyFields.client.value=client?.name || '';
+  keyFields.client.readOnly=action!=='add';
+  keyFields.rpm.value=client?.rpm || 0;
+  $('key-grants').replaceChildren();
+  if(settings)for(const grant of client?.grants || [{}])addGrant(routes,grant);
+  $('add-grant').onclick=()=>addGrant(routes);
+  $('key-warning').textContent=action==='revoke'?'This immediately blocks new requests with this key.':
+    action==='rotate'?'The old key will stop working immediately. Update the client with the new key.':
+    client?.grants.some(g=>g.stale)?'A route changed. Select its replacement or remove that grant.':'';
+  $('key-command').textContent=['localhost','127.0.0.1','[::1]'].includes(location.hostname)
+    ?'~/router/routes unlock':"~/router/routes unlock on the router host";
+  $('key-submit').textContent=keyLabels[action];
+  $('key-submit').className=action==='revoke'?'danger':'primary';
+  keyForm.onsubmit=async e=>{
+    e.preventDefault();
+    if(keyPending)return;
+    const body={action,version,name:keyFields.client.value.trim()};
+    if(settings){
+      body.rpm=keyFields.rpm.valueAsNumber;
+      body.grants=[...$('key-grants').children].map(row=>({
+        id:row.querySelector('select').value,model:row.querySelector('input').value.trim()||undefined
+      }));
+      if(!body.grants.length){$('key-error').textContent='Select at least one route.';return;}
+    }
+    keyPending=true;
+    $('key-submit').disabled=$('key-close').disabled=true;
+    try{
+      const result=await api('keys',body,keyFields.code.value.trim());
+      keyFields.code.value='';
+      loadKeys(body.name+' · '+({add:'Key generated',rotate:'Key rotated',edit:'Access updated',revoke:'Key revoked'})[action]);
+      if(result.key){
+        keyForm.hidden=true;
+        $('key-title').textContent='New key · '+body.name;
+        $('key-value').value=result.key;
+        $('copy-status').textContent='';
+        $('key-result').hidden=false;
+        $('key-value').select();
+      }else keyDialog.close();
+    }catch(error){$('key-error').textContent=error.message;}
+    finally{keyPending=false;$('key-submit').disabled=$('key-close').disabled=false;}
+  };
+  keyDialog.showModal();
+  (action==='add'?keyFields.client:keyFields.code).focus();
+}
+$('new-key').onclick=()=>openKey('add');
+$('key-close').onclick=$('key-done').onclick=()=>keyDialog.close();
+keyDialog.oncancel=e=>{if(keyPending)e.preventDefault();};
+keyDialog.onclose=()=>{$('key-value').value='';keyForm.reset();keyForm.onsubmit=null;};
+$('copy-key').onclick=async()=>{
+  const input=$('key-value');
+  input.select();
+  try{
+    if(navigator.clipboard)await navigator.clipboard.writeText(input.value);
+    else if(!document.execCommand('copy'))throw Error();
+    $('copy-status').textContent='Key copied.';
+  }catch{$('copy-status').textContent='Use your device’s Copy command on the selected key.';}
+};

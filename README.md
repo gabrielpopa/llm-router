@@ -111,6 +111,22 @@ Edit routing.json. The service reads it on each API request.
 
 ### Client API keys
 
+Open **Clients → API keys** in the dashboard. The list includes keys with
+no usage. Select **Generate key**, enter a unique client name, and choose
+one or more routes. Leave the model field empty to follow model changes,
+or enter the exact upstream model ID without the route prefix. Use zero
+for unlimited requests per minute. **Configure** changes access without
+changing the key. **Rotate** replaces it and **Revoke** disables it.
+
+All changes require a ten-minute edit code. Run `~/router/routes unlock`
+on the router host (for example `ssh dietpi '~/router/routes unlock'`).
+Copy a newly generated key into Pi's `providers.router.apiKey` in
+`~/.pi/agent/models.json` before closing the dialog. Restart Pi to reload
+its configuration. The dashboard never lists key values. Anyone with
+dashboard access can see client names, scopes and limits. On a plain HTTP
+LAN, use a trusted network or an SSH tunnel to protect the edit code and
+new key in transit.
+
 The original Pi key remains the primary key with access to every route.
 Create a separate key for each additional client. For example, these
 commands show the lifecycle of a client named laptop:

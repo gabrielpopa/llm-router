@@ -105,3 +105,16 @@ nav{overflow-x:auto}
 #library-notice.problem{color:var(--red)}
 #library-footer{border-top:1px solid var(--line);padding-top:12px}
 @media(max-width:500px){.server .row{flex-wrap:wrap}.server button{padding:3px}}
+#key-panel{padding:18px 22px 10px}
+#key-panel h2:last-child{margin-top:24px}
+.key-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding:14px 0}
+.key-row .actions{margin:0}
+.key-row,#key-title{overflow-wrap:anywhere}
+#key-dialog{width:min(490px,95vw);max-height:92vh}
+#key-dialog [hidden]{display:none}
+.grant-row{display:grid;grid-template-columns:2fr 3fr auto;gap:6px;margin:10px 0}
+.grant-row>*{min-width:0;margin:0;padding:7px}
+.danger,#key-error{color:var(--red)}
+#key-submit{width:100%}
+#key-value{font:13px ui-monospace,monospace}
+#key-dialog code{overflow-wrap:anywhere}

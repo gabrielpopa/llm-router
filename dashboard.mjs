@@ -1,3 +1,4 @@
+import { clientList, changeClient, ClientError } from './keys.mjs';
 import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ManagementError } from './management.mjs';
@@ -19,7 +20,7 @@ function authorized(value) {
 }
 
 const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
-export async function dashboard(req,res,{stats,file,health,manager,target,lanHost,password,allowLan=false}) {
+export async function dashboard(req,res,{stats,file,clientFile,health,manager,target,lanHost,password,allowLan=false}) {
   const send = (code,body) => {
     res.writeHead(code,{'content-type':'application/json'});
     res.end(JSON.stringify(body));
@@ -56,6 +57,9 @@ export async function dashboard(req,res,{stats,file,health,manager,target,lanHos
   if (req.method==='GET' && url.pathname==='/dashboard/stats') {
     return send(200,stats.report(url.searchParams.get('range') || '24h'));
   }
+  const keys=url.pathname==='/dashboard/keys';
+  if (keys && !clientFile) return send(404,{error:'Key management unavailable'});
+  if (keys && req.method==='GET') return send(200,clientList(clientFile,file));
   const original=readFileSync(file,'utf8');
   const revision=String(statSync(file,{bigint:true}).mtimeNs);
   if (req.method==='GET' && url.pathname==='/dashboard/servers') {
@@ -76,7 +80,7 @@ export async function dashboard(req,res,{stats,file,health,manager,target,lanHos
       throw error;
     }
   }
-  if (req.method==='POST' && ['/dashboard/routes','/dashboard/library'].includes(url.pathname)) {
+  if (req.method==='POST' && (keys || ['/dashboard/routes','/dashboard/library'].includes(url.pathname))) {
     if (!authorized(req.headers['x-edit-code'])) return send(403,{error:'Run ~/router/routes unlock for a fresh edit code.'});
     let raw='';
     req.setEncoding('utf8');
@@ -85,6 +89,13 @@ export async function dashboard(req,res,{stats,file,health,manager,target,lanHos
       if(raw.length>16384) return send(413,{error:'Form too large'});
     }
     const input=JSON.parse(raw);
+    if (keys) {
+      try { return send(200,changeClient(clientFile,file,input,true)); }
+      catch(e) {
+        if (e instanceof ClientError) return send(400,{error:e.message});
+        throw e;
+      }
+    }
     const {id,route,version,action}=input;
     if(version!==revision) return send(409,{error:'Routes changed. Refresh and retry.'});
     const current=id && target(id);

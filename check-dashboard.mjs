@@ -62,6 +62,61 @@ try{
   await page.getByText('Every 6 hours').waitFor();
   await page.getByText('Clients',{exact:true}).click();
   await page.getByText('primary',{exact:true}).waitFor();
+  const keys=page.locator('#key-dialog');
+  const submit=async(code='demo-code')=>{
+    await keys.locator('[name=code]').fill(code);
+    await keys.locator('#key-submit').click();
+  };
+  const secret=async()=>{
+    await keys.locator('#key-value').waitFor();
+    const value=await keys.locator('#key-value').inputValue();
+    assert.match(value,/^lr_/);
+    await keys.getByText('Done',{exact:true}).click();
+    await page.waitForFunction(()=>!document.getElementById('key-value').value);
+    return value;
+  };
+  const models=token=>page.request.get(new URL('/v1/models',page.url()).href,
+    {headers:{Authorization:'Bearer '+token}});
+  await page.click('#new-key');
+  await keys.locator('[name=client]').fill('pi-mac');
+  await keys.locator('select').selectOption('maya');
+  await submit('invalid');
+  await keys.getByText(/fresh edit code/).waitFor();
+  await submit();
+  const firstKey=await secret();
+  assert.equal((await models(firstKey)).status(),200);
+  const list=async()=>await (await page.request.get(new URL('/dashboard/keys',page.url()).href,
+    {headers:{'X-Router-Dashboard':'1'}})).json();
+  const before=await list();
+  assert.ok(!JSON.stringify(before).includes(firstKey));
+  assert.deepEqual(Object.keys(before.clients[0]).sort(),['grants','name','rpm']);
+  await page.click('#key-list button:text("Configure")');
+  await keys.locator('[name=rpm]').fill('25');
+  await keys.locator('.grant-row input').fill('deepseek-v4.1-flash-1214');
+  await keys.locator('#add-grant').click();
+  await keys.locator('select').last().selectOption('ryzen');
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await keys.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await submit();
+  await page.getByText(/25 req.min/).waitFor();
+  const edited=(await list()).clients[0];
+  assert.equal(edited.grants.length,2);
+  assert.equal(edited.grants[0].model,'deepseek-v4.1-flash-1214');
+  const stale=await page.request.post(new URL('/dashboard/keys',page.url()).href,{
+    headers:{'X-Router-Dashboard':'1','X-Edit-Code':'demo-code'},
+    data:{action:'revoke',name:'pi-mac',version:before.version}});
+  assert.equal(stale.status(),400);
+  await page.click('#key-list button:text("Rotate")');
+  await submit();
+  const nextKey=await secret();
+  assert.equal((await models(firstKey)).status(),401);
+  assert.equal((await models(nextKey)).status(),200);
+  await page.click('#key-list button:text("Revoke")');
+  await submit();
+  await page.getByText(/Key revoked/).waitFor();
+  assert.equal((await models(nextKey)).status(),401);
+  assert.deepEqual((await list()).clients,[]);
+  await page.setViewportSize({width:1350,height:940});
   await page.getByText('Recent requests').click();
   await page.getByText('Started',{exact:true}).waitFor();
   await page.getByText('Test',{exact:true}).first().click();
@@ -116,7 +171,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   assert.deepEqual(errors,[]);
-  console.log('Chrome passed: model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+  console.log('Chrome passed: client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
 } finally {
   await browser?.close();
   server.kill();
