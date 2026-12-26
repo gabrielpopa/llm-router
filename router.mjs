@@ -1,3 +1,5 @@
+import {Benchmarks} from './benchmarks.mjs';
+import {defaults,modelKey} from './performance.mjs';
 import { discover, catalogEntries, order } from './orchestration.mjs';
 import { capabilities, serverProps } from './capabilities.mjs';
 import { settings, validateRoutes } from './config.mjs';
@@ -172,15 +174,20 @@ export function createRouter(routes, env, file, options = {}) {
     version = next;
   }
 
+  const learning=options.stats?.learning;
+  const benchmarks=learning && new Benchmarks(learning,scheduler,manager,()=>{
+    if(file)refresh();
+    return targets;
+  });
   const server = http.createServer(async (req, res) => {
     const resource = req.url.split('?')[0];
-    if (options.dashboard && (['/', '/app.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
+    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
       try {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
           vpnSubnet:env.ROUTER_DASHBOARD_VPN_SUBNET,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
-          file,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
+          file,benchmarks,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
           return targets.get(id);
         },health:id=>{
@@ -191,11 +198,15 @@ export function createRouter(routes, env, file, options = {}) {
         return fail(res,400,'Unable to process dashboard request');
       }
     }
-    let client,p;
+    let client,p,preferences=defaults;
     try {
       client=identify(req.headers.authorization,key,options.clientFile);
       if (!client) return fail(res,401,'Invalid router API key');
       p=options.policy ?? policy(options.policyFile);
+      if(p && learning){
+        preferences=learning.settings();
+        p={...p,exclude:preferences.exclude};
+      }
     } catch { return fail(res,503,'Check routing and client configuration'); }
     if (file) {
       try { refresh(); }
@@ -243,6 +254,7 @@ export function createRouter(routes, env, file, options = {}) {
       return fail(res,403,'Preset unavailable to this client or endpoint');
     if (!scheduler.rate(client)) return fail(res,429,'Client request limit reached');
     if (res.destroyed) return;
+    benchmarks?.interrupt();
     const tracking=options.stats?.track(direct || {id:alias},res,client.name,preset||installed?body.model:alias);
     let choices;
     if(installed){
@@ -254,9 +266,20 @@ export function createRouter(routes, env, file, options = {}) {
     } else if (smart) {
       const members=[...allowed.values()].filter(r=>p.members.includes(r.id) && local(r) && !manager.job(r));
       const rows=(await inspect(members,true)).filter(r=>permits(client,allowed.get(r.id),r.model));
-      let speeds;
-      try { speeds=options.stats?.speeds?.(); } catch { /* Routing also works without history. */ }
-      choices=rank(body.model,rows,p,allowed,scheduler,speeds ?? new Map(),body);
+      let metrics=new Map();
+      try{metrics=learning?.metrics()??metrics;}catch{ /* History is optional. */ }
+      if(preferences.cold && body.model==='auto'){
+        const groups=await discover(manager,new Map(members.map(t=>[t.id,t])),client);
+        for(const options of groups.values())for(const {target,m,busy,reason} of options){
+          if(m.loaded || busy || reason || scheduler.load(target))continue;
+          const history=metrics.get(modelKey(target.id,m.model));
+          if(body.tools?.length && target.profiles?.[m.model]?.tools!==true)continue;
+          if(!history?.load_ms || history.variant!==(m.variant??null))continue;
+          rows.push({id:target.id,model:m.model,entry:m,status:'ONLINE',
+            ...capabilities(target,{id:m.model,context_length:m.context})});
+        }
+      }
+      choices=rank(body.model,rows,p,allowed,scheduler,body,metrics,preferences);
       if (!choices.length) return fail(res,503,'No permitted online model matches this request');
       if (!p.fallback) choices=choices.slice(0,1);
     } else choices=[{id:alias,model:direct.model}];
@@ -270,7 +293,8 @@ export function createRouter(routes, env, file, options = {}) {
         if(retry) continue;
         return fail(res,503,'Model change in progress');
       }
-      const exclusive=!!(installed || preset);
+      if(smart && body.model==='available' && (slot.active || slot.waiting.length))continue;
+      const exclusive=!!(row.entry || preset);
       const waiting=slot.exclusive || slot.waiting.length || (exclusive && slot.active) ||
         (p && slot.active>=p.concurrency);
       if (tracking) Object.assign(tracking.item,{route:row.id,model:row.model??null,queued:Boolean(waiting)});
@@ -299,7 +323,11 @@ export function createRouter(routes, env, file, options = {}) {
           const current=identify(req.headers.authorization,key,options.clientFile);
           return targets.get(target.id)===target && current && permits(current,target,row.model);
         };
-        if(installed){
+        if(smart && row.entry && (!learning.settings().cold || learning.settings().exclude.includes(row.id+'/'+row.model))){
+          if(retry)continue;
+          return fail(res,409,'Routing preference changed. Please retry.');
+        }
+        if(row.entry){
           if(!currentRequest())return fail(res,409,'Route or permissions changed. Refresh and retry.');
           const active=await manager.activate(target,row.entry,currentRequest);
           if(res.destroyed)return;
@@ -333,6 +361,9 @@ export function createRouter(routes, env, file, options = {}) {
           tracking.item.model=row.model;
           tracking.item.attempts++;
         }
+        if(smart && learning){
+          try{learning.decide(body.model,row);}catch{ /* Do not block inference on telemetry. */ }
+        }
         res.setHeader('x-router-route',target.id);
         const outcome=await forward(target,path,smart||installed?payload(body,row):{...body,model:row.model},res,tracking,retry);
         if (!outcome || res.destroyed) return;
@@ -343,8 +374,14 @@ export function createRouter(routes, env, file, options = {}) {
         if (!res.destroyed) return fail(res,502,'Unable to forward request');
       } finally { release(); }
     }
-
+    if(!res.destroyed)fail(res,503,'No server immediately available');
   });
+
+  if(benchmarks){
+    const timer=setInterval(()=>benchmarks.tick().catch(()=>console.warn('Benchmark schedule unavailable')),60000);
+    timer.unref();
+    server.once('close',()=>{clearInterval(timer);benchmarks.interrupt();});
+  }
 
   // The idle policy also works when the router runs without --monitor.
   let checking=false;

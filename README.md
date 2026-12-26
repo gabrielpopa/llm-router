@@ -133,23 +133,71 @@ server. The response body and streamed events retain the upstream ID.
 
 | Pi model | Selection |
 | --- | --- |
-| `router/auto` | Prefer spare capacity and lower load, then recent speed and discovery latency |
-| `router/fast` | Highest average tokens/s in the past 24 hours among servers with capacity |
-| `router/coding` | Configured route preference, initially Ryzen then Maya |
+| `router/auto` | Prefer capacity and low load, then score models using configurable weights |
+| `router/fast` | Lowest measured first-token latency among servers with capacity |
+| `router/coding` | Coding probe pass rate, then configured route preference |
 | `router/vision` | Requires advertised image support |
-| `router/reasoning` | Requires advertised reasoning support |
+| `router/reasoning` | Requires advertised reasoning support and prefers higher reasoning probe pass rates |
 | `router/large-context` | Largest eligible context window, without falling back to a smaller window on retry |
+| `router/balanced` | Fixed mix of speed, latency, quality, reliability and memory |
+| `router/efficient` | Lowest reported system memory use at benchmark time |
+| `router/available` | Idle router slot only. Returns 503 instead of queuing when none is free |
 | `router/local-only` | Automatic selection restricted to the configured local servers |
 | `router/pool/<model-id>` | Appears when two members host the same ID. Least loaded first, alternating ties |
 
-All seven virtual choices currently use local routes. The router filters
+All virtual choices currently use local routes. The router filters
 by the client's permissions, availability, requested output limit, images,
 tools and reasoning. Unknown tool support preserves previous Pi behavior.
 The advertised context is the smallest eligible window except for
 large-context. The router does not tokenize prompts. Re-open /model after
 changing servers or models, especially if the new context is smaller.
 For a missing speed measurement, the router uses load and discovery latency.
-Speed averages are per route and model, and may initially have few samples.
+Speed and first-token latency use exponential smoothing per route and model.
+The latest observation gets 35% weight. Up to 3,000 requests from the
+last 24 hours are considered. Client disconnects do not count as errors.
+
+### Benchmarks and adaptive routing
+
+Open **Benchmarks** in the dashboard. Passive learning starts immediately.
+No synthetic prompts run until you start a test or enable scheduling.
+Use a fresh edit code from `~/router/routes unlock` on the router host for
+actions. On DietPi use `ssh dietpi '~/router/routes unlock'`.
+
+- **Run benchmark** checks the currently loaded model on one automatic
+  local route. **Settings** can repeat this every 1–720 hours on selected
+  routes. Zero disables the schedule. The router checks once a minute.
+  Missed or busy servers wait until the next interval. Scheduled runs
+  never request a model change.
+- A run sends four bounded Chat Completions requests. It measures
+  generation, Python expression evaluation, arithmetic reasoning and
+  structured tool arguments. No generated code or tool call executes.
+  The percentages summarize up to five completed probes. These small
+  tests provide signals for routing, not general model quality scores.
+- The router checks local activity and the backend idle signal before
+  testing. Maya and Strata require live metrics. llama.cpp router mode
+  requires readable idle slots. Missing idle information skips the run.
+  Real inference interrupts a benchmark. A backend may take time to
+  stop generating. A model change already submitted cannot be cancelled.
+- Prompt speed needs upstream timing data. First-token latency needs a
+  stream. RAM and VRAM are host readings, not per-model allocations.
+  A dash indicates missing data. Compare repeated runs in the trend
+  column and inspect the last 20 routing attempts under **Routing decisions**.
+  The SQLite database retains benchmark history separately for 30 days.
+  The dashboard reads up to 500 runs. Prompt text and answers are not stored.
+- Set relative weights under **Settings**. Exclusions use exact
+  `route/upstream-model` IDs and apply to virtual models. Direct routes,
+  explicit catalog selections and presets keep their own access controls.
+- **Let auto switch models when faster** is off by default. To measure
+  loading time, first permit loading in **Library → Automation**, then
+  choose **Load & benchmark** on an unloaded variant. This can replace
+  a model and leaves the tested model loaded. For automatic switching
+  the router also requires a successful timed load of that variant,
+  a measured online alternative, compatible permissions, context and
+  capabilities, and a lower estimated total time. The estimate adds
+  load time, first-token delay and output tokens divided by generation
+  speed. It uses the requested output limit, or 512 tokens if omitted.
+  Actual output length can differ. Pins and memory limits still apply.
+  Grant automatic switching on only one router managing a given server.
 
 ### Adjust the defaults
 
@@ -159,8 +207,8 @@ Edit routing.json. The service reads it on each API request.
   addresses and loopback addresses participate. Hostnames and cloud endpoints
   are excluded. A new route needs explicit inclusion. Use unique route
   names distinct from the virtual names and pool. Physical IDs take priority.
-- coding is the ordered list for coding. It specifies preferred servers,
-  not a benchmark of their loaded models. Update it after renaming routes.
+- coding is the ordered list for coding. It breaks ties between
+  coding scores and sets the order before benchmarks exist. Update it after renaming routes.
 - fallback enables a second eligible destination on connection failure
   before connecting, a full or expired queue, or upstream 429, 502, 503 or
   504 before downstream headers are sent. There is at most one attempt per

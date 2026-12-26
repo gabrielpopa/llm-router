@@ -1,3 +1,4 @@
+import {openStats} from './stats.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -20,7 +21,7 @@ async function listen(t,server){
   t.after(()=>{server.close();server.closeAllConnections();});
   return 'http://127.0.0.1:'+server.address().port;
 }
-async function fixture(t,type='maya'){
+async function fixture(t,type='maya',options={}){
   const dir=mkdtempSync(join(tmpdir(),'library-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=join(dir,'routes.json'), clientFile=join(dir,'client.json');
@@ -80,7 +81,7 @@ async function fixture(t,type='maya'){
     const {models,stamp}=await list();
     return manager.change(target,{ref:models[index]?.ref,stamp,action,...options},file,readFileSync(file,'utf8'));
   }
-  const url=await listen(t,createRouter([route],{ROUTER_API_KEY:'owner',UP:'private'},file,{management,clientFile,dashboard}));
+  const url=await listen(t,createRouter([route],{ROUTER_API_KEY:'owner',UP:'private'},file,{management,clientFile,dashboard,...options}));
   const auth=key=>({authorization:'Bearer '+key});
   const chat=(key='owner')=>fetch(url+'/v1/chat/completions',{method:'POST',headers:auth(key),
     body:JSON.stringify({model:'lan/@work',max_tokens:800,temperature:0.4})});
@@ -282,4 +283,27 @@ test('requests wait through a restart, reuse one switch and recheck client revoc
   assert.equal((await again).status,200);
   assert.equal((await revoked).status,401);
   assert.deepEqual(calls.map(c=>c.path),['/api/models/switch','/v1/chat/completions','/v1/chat/completions']);
+});
+
+test('auto requires opt-in and a measured benefit before switching the exact variant',async t=>{
+  const stats=openStats(':memory:');
+  t.after(()=>stats.close());
+  const policy={members:['lan'],coding:['lan'],concurrency:1,queue:2,waitMs:500,fallback:true};
+  const {request,calls,configure}=await fixture(t,'maya',{stats,policy});
+  const store=stats.learning;
+  const row={started:Date.now(),route:'lan',status:'complete',source:'manual'};
+  store.record({...row,model:'deep',variant:'q0',speed:10});
+  store.record({...row,model:'glm',variant:'q2',load_ms:1000,speed:80});
+  await configure({});
+  assert.equal((await request('auto')).status,200);
+  assert.equal(calls[0].body.model,'deep');
+  store.save({...store.settings(),cold:true});
+  await configure({mode:'empty'});
+  assert.equal((await request('auto')).status,200);
+  assert.equal(calls[1].body.model,'deep');
+  await configure({});
+  assert.equal((await request('auto')).status,200);
+  assert.deepEqual(calls[2],{path:'/api/models/switch',body:{file:'2-private.json'}});
+  assert.equal(calls[3].body.model,'glm');
+  assert.match(store.decisions()[0].reason,/including load/);
 });

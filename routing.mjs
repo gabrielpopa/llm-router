@@ -1,6 +1,7 @@
+import {defaults,evaluate,modelKey} from './performance.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 
-const aliases=['auto','fast','coding','vision','reasoning','large-context','local-only'];
+const aliases=['auto','fast','coding','vision','reasoning','large-context','local-only','balanced','efficient','available'];
 export function policy(file) {
   if (!file || !existsSync(file)) return null;
   const p=JSON.parse(readFileSync(file,'utf8'));
@@ -89,7 +90,7 @@ export function virtual(id,p) {
 }
 
 function candidates(id,rows,p) {
-  return rows.filter(r=>r.status==='ONLINE' && p.members.includes(r.id) &&
+  return rows.filter(r=>!p.exclude?.includes(r.id+'/'+r.model) && r.status==='ONLINE' && p.members.includes(r.id) &&
     (id!=='coding'||p.coding.includes(r.id)) &&
     (id!=='vision'||r.capabilities.vision) &&
     (id!=='reasoning'||r.capabilities.reasoning) &&
@@ -118,7 +119,7 @@ export function catalog(rows,p,targets) {
   return result;
 }
 
-export function rank(id,rows,p,targets,scheduler,speeds,body) {
+export function rank(id,rows,p,targets,scheduler,body,metrics=new Map(),cfg=defaults) {
   const messages=Array.isArray(body.messages)?body.messages:[];
   const image=messages.some(m=>Array.isArray(m?.content) && m.content.some(c=>['image_url','input_image'].includes(c?.type)));
   const thinking=body.reasoning_effort && !['none','off'].includes(body.reasoning_effort);
@@ -127,20 +128,49 @@ export function rank(id,rows,p,targets,scheduler,speeds,body) {
     (!image || r.capabilities.vision) && (!thinking || r.capabilities.reasoning) &&
     (!body.tools?.length || r.capabilities.tools!==false) && output<=r.max_output_tokens);
   const load=r=>scheduler.load(targets.get(r.id));
-  const speed=r=>speeds.get(JSON.stringify([r.id,r.model])) ?? 0;
+  const full=r=>load(r)>=p.concurrency || scheduler.slot(targets.get(r.id)).exclusive;
   const size=r=>r.context ?? targets.get(r.id).contextWindow;
   const last=r=>scheduler.last.get(r.id) ?? 0;
   const largest = Math.max(...result.map(size));
-  return result.filter(r=>id!=='large-context'||size(r)===largest).sort((a,b)=>{
-    const capacity=Number(load(a)>=p.concurrency)-Number(load(b)>=p.concurrency);
+  const candidatesReady=result.filter(r=>(id!=='large-context'||size(r)===largest) &&
+    (id!=='available'||!full(r) && !load(r)));
+  const tokens=Number.isFinite(output)&&output>0?output:512;
+  for(const row of candidatesReady){
+    const key=modelKey(row.id,row.model);
+    const m=metrics.get(key)??{};
+    row.rating=evaluate(id,row,m,cfg,tokens);
+    const extra=[load(row)?load(row)+' in flight':'idle'];
+    if(id==='coding' && row.rating.quality==null)extra.push('preference '+(p.coding.indexOf(row.id)+1));
+    if(id==='fast' && row.rating.first==null)extra.push('latency unknown');
+    if(id==='coding'||id==='reasoning')extra.push(row.rating.quality==null?'unscored':Math.round(row.rating.quality*100)+'% probe pass');
+    if(id==='large-context')extra.push(size(row)+' context');
 
-    if(capacity) return capacity;
-    if(id==='coding') return p.coding.indexOf(a.id)-p.coding.indexOf(b.id);
-    if(id==='fast' && speed(a)!==speed(b)) return speed(b)-speed(a);
-    if(load(a)!==load(b)) return load(a)-load(b);
-    if(a.model===b.model) return last(a)-last(b);
-    return speed(b)-speed(a) || a.latencyMs-b.latencyMs;
-  });
+    if(row.entry)extra.push('switch');
+    row.reason=[id, ...extra, 'score '+Math.round(row.rating.score*100),row.rating.note].filter(Boolean).join(' · ');
+  }
+  const warm=candidatesReady.filter(r=>!r.entry);
+  const bestWarm=Math.min(...warm.map(r=>r.rating.predicted));
+  const minWindow=Math.min(...warm.map(size));
+  // An unmeasured alternative never justifies evicting a serving model.
+  return candidatesReady.filter(r=>!r.entry || (Number.isFinite(bestWarm) && size(r)>=minWindow && r.rating.predicted<bestWarm))
+    .sort((a,b)=>{
+      const capacity=Number(full(a))-Number(full(b));
+      if(capacity)return capacity;
+      const x=a.rating,y=b.rating;
+      if(id==='coding'||id==='reasoning'){
+        const diff=(y.quality??0.5)-(x.quality??0.5);
+        if(diff)return diff;
+        if(id==='coding' && !a.entry && !b.entry)return p.coding.indexOf(a.id)-p.coding.indexOf(b.id);
+      }
+      if(id==='fast' && (x.first!=null || y.first!=null) && x.first!==y.first)
+        return (x.first??Infinity)-(y.first??Infinity);
+      if(id==='efficient' && (x.used!=null || y.used!=null) && x.used!==y.used)
+        return (x.used??Infinity)-(y.used??Infinity);
+      if(load(a)!==load(b))return load(a)-load(b);
+      if(a.model===b.model && !a.entry && !b.entry && id.startsWith('pool/'))return last(a)-last(b);
+      if(a.entry || b.entry)return x.predicted-y.predicted;
+      return y.score-x.score || (a.model===b.model?last(a)-last(b):a.latencyMs-b.latencyMs);
+    });
 }
 
 // Virtual clients use the OpenAI reasoning interface. Adapt it per attempt.

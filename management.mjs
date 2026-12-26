@@ -96,7 +96,10 @@ async function inventory(target,metrics=false) {
   }
   if(backend==='llama.cpp')uncertain=models.some(m=>!m.available);
   const stamp=tag(models.map(m=>[m.ref,m.state,m.context]));
-  return {backend,models,stamp,files,uncertain,free:resources(usage?.hardware??props?.hardware),
+  const hw=usage?.hardware??props?.hardware;
+  const gib=n=>Number.isFinite(n)&&n>=0?n/2**30:null;
+  const used={ram:gib(hw?.ram_used_bytes??hw?.ram_used),vram:gib(hw?.vram_used_bytes??hw?.gpu_mem_used)};
+  return {backend,models,stamp,files,uncertain,used,free:resources(usage?.hardware??props?.hardware),
     busy:usage?.live && (!['idle','unloaded'].includes(usage.live.state) ||
       !!(usage.live.queued || usage.live.active || usage.live.writing))};
 }
@@ -146,6 +149,16 @@ export class ModelManager {
   }
   job(target){return this.jobs.get(new URL(target.baseUrl).origin);}
   changing=new WeakMap();
+  async idleForBenchmark(target,backend){
+    try{
+      if(backend==='llama.cpp'){
+        const slots=await call(target,'/slots');
+        return Array.isArray(slots) && slots.length>0 && slots.every(s=>s.is_processing===false);
+      }
+      const {live}=await call(target,'/metrics');
+      return ['idle','unloaded'].includes(live?.state) && !live.queued && !live.active && !live.writing;
+    }catch{return false;}
+  }
   async discover(target){
     // Use this inventory only for queue placement during a restart. Admission rechecks live state.
     if(this.changing.has(target))return this.changing.get(target);

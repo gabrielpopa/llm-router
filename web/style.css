@@ -124,3 +124,13 @@ nav{overflow-x:auto}
 #library .check,.library-row code{overflow-wrap:anywhere}
 .library-row code{display:block;margin-top:6px;color:var(--blue)}
 .library-row .pin{color:var(--green)}
+#bench-panel{padding:18px 22px}
+#bench-panel .row{flex-wrap:wrap}
+#bench-panel h3{margin:22px 0 6px}
+.bench-scroll{overflow:auto;max-height:300px;border:1px solid var(--line);border-radius:10px}
+.bench-scroll p{padding:4px 14px}
+.bench-scroll svg{display:block;color:var(--blue)}
+#bench-dialog select{display:block;width:100%;margin-top:5px}
+#bench-error{color:var(--red)}
+#bench-submit{width:100%}
+@media(max-width:620px){#bench-panel{padding:14px}#bench-panel button{padding:6px 9px}}

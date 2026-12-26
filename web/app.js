@@ -82,6 +82,7 @@ function chart(){
   $('unit').textContent=({'1h':'Per minute','24h':'Per hour','7d':'Every 6 hours','30d':'Per day'})[range];
 }
 function renderTable(){
+  if(tab===4)return;
   const table=node('table'), rows=[stats.models,stats.recent,stats.active,stats.clients][tab];
   const titles=[['Model','Requests','Input tokens','Output tokens','Tokens/s','First token','Duration','Errors'],
     ['Model','Client','Requested','Attempts','Started','Status','Input','Output','Tokens/s','First token','Duration'],
@@ -164,7 +165,7 @@ async function health(){
   }catch{$('alert').textContent='Server checks failed. Retrying shortly.';}
   finally{pendingHealth=false;}
 }
-function refresh(){refreshStats();health();if(tab===3)loadKeys();}
+function refresh(){refreshStats();health();if(tab===3)loadKeys();if(tab===4)refreshBenchmarks();}
 $('refresh').onclick=refresh;
 $('measure').onchange=chart;
 $('ranges').onclick=e=>{
@@ -172,7 +173,8 @@ $('ranges').onclick=e=>{
   pick($('ranges'),e.target);range=e.target.textContent;refreshStats();
 };
 const nav=document.querySelector('nav');
-[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;if(i===3)loadKeys();if(stats) renderTable();});
+[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;$('bench-panel').hidden=i!==4;$('table').hidden=i===4;
+  if(i===4)refreshBenchmarks();if(i===3)loadKeys();if(stats) renderTable();});
 
 const form=$('form'), f=form.elements;
 function editor(route){
@@ -296,6 +298,11 @@ function renderLibrary(){
       const label=inventory.backend==='Maya' && !m.selected?'Switch':'Load';
       actions.append(control(label,()=>operation('load',label,m),'primary'));
     }
+    if(m.canLoad && !m.blocked)actions.append(control('Load & benchmark',()=>{
+      lib.close();
+      nav.children[4].click();
+      openBenchmark('run',{id:libraryId,ref:m.ref,model:[m.model,m.variant].filter(Boolean).join(' · ')});
+    }));
     if(m.canUnload) actions.append(control('Unload',()=>operation('unload','Unload',m)));
     if(m.range) actions.append(control('Context',()=>operation('context','Change context',m)));
     if(m.available) actions.append(control('New preset',()=>operation('save-preset','Save preset',m)));

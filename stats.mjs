@@ -1,3 +1,4 @@
+import { performanceStore } from './performance.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, openSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
@@ -20,15 +21,13 @@ export function openStats(file = 'router.sqlite') {
   for (const [name, type] of [['client','TEXT'], ['requested','TEXT'], ['attempts','INTEGER']]) {
     if (!columns.some(c => c.name===name)) db.exec('ALTER TABLE requests ADD COLUMN '+name+' '+type);
   }
+  const learning=performanceStore(db);
   const insert = db.prepare('INSERT INTO requests (started,route,model,status,duration,first_ms,input,output,speed,client,requested,attempts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
-  const speedQuery = db.prepare('SELECT route,model,avg(speed) speed FROM requests WHERE started>=? AND status<400 AND speed>0 GROUP BY route,model');
-  function speeds(){
-    return new Map(speedQuery.all(Date.now()-86400000).map(r=>[JSON.stringify([r.route,r.model]),r.speed]));
-  }
   const prune = db.prepare('DELETE FROM requests WHERE started < ?');
   let nextPrune = 0;
   function clean() {
     if (Date.now() >= nextPrune) {
+      learning.clean(Date.now()-periods['30d'][0]);
       prune.run(Date.now() - periods['30d'][0]);
       nextPrune = Date.now() + 3600000;
     }
@@ -126,5 +125,5 @@ export function openStats(file = 'router.sqlite') {
       recent: db.prepare('SELECT * FROM requests WHERE started >= ? ORDER BY started DESC LIMIT 50').all(since)
     };
   }
-  return { track, report, speeds, close: () => db.close() };
+  return { track, report, learning, close: () => db.close() };
 }

@@ -12,9 +12,18 @@ const {chromium}=createRequire(import.meta.url)('playwright');
 const cwd=mkdtempSync(join(tmpdir(),'router-browser-'));
 const write=(k,v)=>writeFileSync(join(cwd,k),v);
 let loaded=true;
-const upstream=http.createServer((req,res)=>{
+const upstream=http.createServer(async(req,res)=>{
   const model='deepseek-v4.1-flash-1214';
   const send=data=>res.end(JSON.stringify(data));
+  if(req.url==='/v1/chat/completions'){
+    let raw='';
+    for await(const chunk of req)raw+=chunk;
+    const prompt=JSON.parse(raw).messages[0].content;
+    const delta=prompt.startsWith('Call')?{tool_calls:[{function:{name:'report_value',arguments:'{"value":17}'}}]}:
+      {content:prompt.startsWith('What')?'35':prompt.startsWith('I have')?'9':'1 2 3'};
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    return res.end('data: '+JSON.stringify({choices:[{delta}],timings:{predicted_per_second:50,prompt_per_second:140}})+'\n\ndata: [DONE]\n\n');
+  }
   if(req.url==='/props')return send({build_info:'Strata ds4-0.1'});
   if(req.url==='/health')return send({status:'ok',model,max_context:262144});
   if(req.url==='/metrics')return send({live:{state:'idle'}});
@@ -60,6 +69,27 @@ try{
   await page.screenshot({path:'/tmp/router-phase3.png',fullPage:true});
   await page.getByText('7d',{exact:true}).click();
   await page.getByText('Every 6 hours').waitFor();
+  await page.getByText('Benchmarks',{exact:true}).click();
+  await page.getByText(/Schedule off/).waitFor();
+  await page.click('#bench-settings');
+  const bench=page.locator('#bench-dialog');
+  await bench.locator('[name=hours]').fill('2');
+  await bench.locator('[name=scheduled]').first().check();
+  await bench.locator('[name=code]').fill('demo-code');
+  await page.click('#bench-submit');
+  await page.getByText(/Next scheduled run/).waitFor();
+  await page.click('#bench-run');
+  await bench.locator('[name=server]').selectOption('maya');
+  await bench.locator('[name=code]').fill('wrong');
+  await page.click('#bench-submit');
+  await bench.getByText(/fresh edit code/).waitFor();
+  await bench.locator('[name=code]').fill('demo-code');
+  await page.click('#bench-submit');
+  await page.locator('#bench-history').getByText('complete').waitFor({timeout:11000});
+  assert.equal(await page.locator('#bench-history').getByText('100%').count(),3);
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
+  await page.setViewportSize({width:1350,height:940});
   await page.getByText('Clients',{exact:true}).click();
   await page.getByText('primary',{exact:true}).waitFor();
   const keys=page.locator('#key-dialog');
@@ -183,7 +213,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   assert.deepEqual(errors,[]);
-  console.log('Chrome passed: client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+  console.log('Chrome passed: benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
 } finally {
   await browser?.close();
   server.kill();

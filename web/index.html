@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Router · Overview</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script></head>
 <body>
 <header><div class="wrap row">
 <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#414bd9"/><path d="M8 18h5c6 0 4-9 10-9h4M13 18c6 0 4 9 10 9h4" stroke="white" stroke-width="2.5"/><g fill="white"><circle cx="9" cy="18" r="3"/><circle cx="26" cy="9" r="3"/><circle cx="26" cy="27" r="3"/></g></svg>Model Router</div>
@@ -24,7 +24,15 @@
 <div id="servers"><p>Checking servers…</p></div></section>
 </div>
 <section class="panel bottom">
-<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button></nav>
+<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button><button>Benchmarks</button></nav>
+<section id="bench-panel" hidden>
+<div class="row"><h2>Model performance</h2><div class="row">
+<button id="bench-settings">Settings</button><button id="bench-run" class="primary">Run benchmark</button></div></div>
+<p id="bench-state" role="status">Reading measurements…</p>
+<div id="bench-comparison" class="bench-scroll"></div>
+<h3>Routing decisions</h3><div id="bench-decisions" class="bench-scroll"></div>
+<h3>Benchmark history</h3><div id="bench-history" class="bench-scroll"></div>
+</section>
 <div id="key-panel" hidden>
 <div class="row"><h2>API keys</h2><button class="primary" id="new-key" disabled>＋ Generate key</button></div>
 <p>Client keys only. The primary key is managed in .env.</p>
@@ -84,4 +92,13 @@
 <p id="copy-status" role="status"></p>
 </div>
 </dialog>
+<dialog id="bench-dialog" aria-labelledby="bench-title">
+<form id="bench-form" autocomplete="off">
+<div class="row"><h2 id="bench-title"></h2><button type="button" id="bench-close" aria-label="Close benchmarks">✕</button></div>
+<div id="bench-fields"></div>
+<label>Edit code<input required name="code" type="password" autocomplete="off"></label>
+<small>Run <code>~/router/routes unlock</code> on the router host.</small>
+<p role="alert" id="bench-error"></p>
+<button class="primary" id="bench-submit">Confirm</button>
+</form></dialog>
 </body></html>

@@ -65,7 +65,7 @@ async function fixture(t) {
 test('discovery and routing respect measured speed, capability, availability and context',async t=>{
   const {chat,list,states,calls}=await fixture(t);
   const rows=await list();
-  assert.deepEqual(rows.slice(2).map(r=>r.id),['auto','fast','coding','vision','reasoning','large-context','local-only']);
+  assert.deepEqual(rows.slice(2).map(r=>r.id),['auto','fast','coding','vision','reasoning','large-context','local-only','balanced','efficient','available']);
   assert.equal(rows.find(r=>r.id==='auto').context_length,8192);
   assert.equal(rows.find(r=>r.id==='large-context').context_length,65536);
   for(const name of ['a','b','fast','auto','coding','large-context','vision','reasoning','local-only'])
@@ -171,4 +171,20 @@ test('aborted and revoked queued requests never reach the upstream',async t=>{
   await active;
   assert.equal((await queued).status,401);
   assert.equal(calls.length,1);
+});
+
+test('benchmark preferences apply to virtual discovery and decisions while direct routes stay available',async t=>{
+  const {chat,list,stats,calls}=await fixture(t);
+  const store=stats.learning;
+  store.save({...store.settings(),exclude:['b/b-model']});
+  assert.ok(!(await list()).some(m=>m.id==='vision'));
+  for(const name of ['available','efficient','balanced','auto']){
+    assert.equal((await chat(name)).status,200);
+    assert.equal(calls.at(-1).id,'a');
+    assert.equal(store.decisions()[0].requested,name);
+  }
+  assert.equal((await chat('b')).status,200);
+  assert.equal(calls.at(-1).id,'b');
+  assert.equal(store.decisions().length,4);
+  assert.equal(stats.report().totals.requests,5);
 });
