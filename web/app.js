@@ -129,6 +129,11 @@ function serverCard(route){
   const details=[h.context?num(h.context)+' ctx':null,caps.vision?'Vision':null,caps.reasoning?'Thinking':null,
     caps.tools?'Tools':null,time(h.latencyMs)].filter(Boolean);
   box.append(node('small',details.join(' · ')));
+  if(route.automation){
+    const {mode,idleMinutes}=route.automation;
+    box.append(node('small','Automation · '+({off:'Loading off',empty:'Load when empty',replace:'Replace when idle'})[mode]+
+      (idleMinutes?' · Unload after '+idleMinutes+' min':'')));
+  }
   if(h.hardware) box.append(node('small',Object.entries(h.hardware).map(([k,v])=>k.toUpperCase()+' '+v+'%').join(' · ')));
   return box;
 }
@@ -181,6 +186,7 @@ function editor(route){
   $('fields').hidden=false;
   for(const field of $('fields').querySelectorAll('input')) field.disabled=false;
   $('remove').hidden=!route;
+  $('disable-automation').hidden=!route?.automation;
   $('submit').textContent='Save route';
   f.namedItem('id').value=route?.id||'';
   f.baseUrl.value=route?.baseUrl||'';
@@ -210,7 +216,7 @@ form.onsubmit=async e=>{
   if(!baseUrl.includes('://')) baseUrl='http://'+baseUrl;
   if(!baseUrl.endsWith('/v1')) baseUrl+='/v1';
   const route=action==='remove'?null:{id:data.id.trim(),baseUrl,token:data.token.trim(),
-    model:data.model.trim(),contextWindow:Number(data.contextWindow),maxTokens:Number(data.maxTokens)};
+    model:data.model.trim(),disableAutomation:!!data.disableAutomation,contextWindow:Number(data.contextWindow),maxTokens:Number(data.maxTokens)};
   $('submit').disabled=true;
   try{
     await api('routes',{action,id:editing?.id,route,version:formVersion},data.code.trim());
@@ -265,12 +271,26 @@ function renderLibrary(){
     'Strata exposes one configured model. Change the startup configuration on the server to use a different model.':
     inventory.backend+' · '+inventory.models.length+' configurations';
   content.replaceChildren();
+  const cfg=inventory.automation;
+  const policy=node('section',null,'automation');
+  const bar=node('div',null,'row');
+  bar.append(node('h3','Automation'),control('Configure',()=>operation('automation','Save automation')));
+  const mode={off:'Automatic loading off',empty:'Load only when empty',replace:'Replace when idle'}[cfg.mode];
+  const memory=value=>value==null?'unknown':value.toFixed(1)+' GiB';
+  policy.append(bar,node('p',mode+' · '+(cfg.idleMinutes?'Unload after '+cfg.idleMinutes+' min idle':'Idle unload off')),
+    node('small','Free RAM '+memory(inventory.free.ram)+' · Free VRAM '+memory(inventory.free.vram)));
+  content.append(policy);
   for(const m of inventory.models){
     const row=node('section',null,'library-row');
     const title=node('div',null,'row');
     title.append(node('h3',m.model),node('span',m.state,'badge '+(m.loaded?'good':m.available?'':'bad')));
     const details=[m.variant,m.context?num(m.context)+' context':null].filter(Boolean).join(' · ');
     row.append(title,node('small',details));
+    if(cfg.pinned.includes(m.ref))row.append(node('small','Pinned · protected from automatic removal','pin'));
+    if(cfg.mode!=='off' && m.available){
+      row.append(node('code',m.catalogId));
+      if(m.blocked)row.append(node('small',m.blocked));
+    }
     const actions=node('div',null,'actions');
     if(m.canLoad){
       const label=inventory.backend==='Maya' && !m.selected?'Switch':'Load';
@@ -311,7 +331,31 @@ function operation(action,label,m,name){
     panel.append(label);
     return input;
   }
-  if(action==='context'){
+  if(action==='automation'){
+    const cfg=inventory.automation;
+    panel.firstChild.textContent='Automation · '+libraryId;
+    const label=node('label','When a catalog model is requested');
+    const select=node('select');
+    select.name='mode';
+    for(const [key,text] of [['off','Off · keep the current model'],['empty','Load only when empty'],['replace','Allow replacement when idle']])
+      select.append(new Option(text,key));
+    select.value=cfg.mode;
+    label.append(select);
+    panel.append(label,node('small','Enabling catalog access lets clients with matching grants request installed models. Replacement can restart the server. These limits also apply to automatic presets.'));
+    field('Unload after idle minutes','idleMinutes','number',cfg.idleMinutes,{required:true,min:0,max:525600});
+    panel.append(node('small','0 disables idle unloading. This timer operates independently of loading.'));
+    const fields=node('div',null,'sampling');
+    for(const [key,title] of [['minRamGiB','Min free RAM (GiB)'],['minVramGiB','Min free VRAM (GiB)']]){
+      fields.append(field(title,key,'number',cfg[key],{required:true,min:0,step:'any'}).parentElement);
+    }
+    panel.append(fields,node('small','0 ignores this limit. If a required reading is missing, automatic loading stops.'),
+      node('h3','Keep loaded','subhead'),node('small','Pinned models cannot be replaced or unloaded automatically.'));
+    for(const model of inventory.models.filter(m=>m.available)){
+      const pin=field([model.model,model.variant].filter(Boolean).join(' · '),'pinned','checkbox',model.ref,
+        {checked:cfg.pinned.includes(model.ref)});
+      pin.parentElement.className='check';
+    }
+  } else if(action==='context'){
     panel.append(node('p','Maya saves the new context and reloads the active engine. A larger context uses more memory.'));
     field('Context tokens ('+num(m.range.min)+' – '+num(m.range.max)+')','context','number',m.context,{required:true,...m.range});
   } else if(action==='save-preset'){
@@ -352,9 +396,11 @@ function operation(action,label,m,name){
     for (const k of ['temperature','top_p','top_k','min_p']) if(data[k]) params[k]=Number(data[k]);
     const body={action,id:libraryId,ref:m?.ref,name:name||data.preset,stamp:inventory.stamp,
       version:inventory.revision,context:Number(data.context),params,auto:data.auto==='yes',maxTokens:Number(data.maxTokens)};
+    if(action==='automation')body.automation={mode:data.mode,idleMinutes:Number(data.idleMinutes),
+      minRamGiB:Number(data.minRamGiB),minVramGiB:Number(data.minVramGiB),pinned:new FormData(panel).getAll('pinned')};
     pendingChange=true;
-    lib.querySelectorAll('button,input').forEach(el=>el.disabled=true);
-    notice(action.includes('preset')?'Saving…':'Waiting for the server to confirm the change. This can take several minutes.');
+    lib.querySelectorAll('button,input,select').forEach(el=>el.disabled=true);
+    notice(action.includes('preset')||action==='automation'?'Saving…':'Waiting for the server to confirm the change. This can take several minutes.');
     try{
       await api('library',body,data.code.trim());
       pendingChange=false;
@@ -363,7 +409,7 @@ function operation(action,label,m,name){
     }catch(error){notice(error.message,true);}
     finally{
       pendingChange=false;
-      lib.querySelectorAll('button,input').forEach(el=>el.disabled=false);
+      lib.querySelectorAll('button,input,select').forEach(el=>el.disabled=false);
     }
   };
 }

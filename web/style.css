@@ -118,3 +118,9 @@ nav{overflow-x:auto}
 #key-submit{width:100%}
 #key-value{font:13px ui-monospace,monospace}
 #key-dialog code{overflow-wrap:anywhere}
+.automation{background:#f3f5ff;padding:14px;border-radius:12px;margin:12px 0}
+.automation p{margin:4px 0}
+#library select{display:block;width:100%;margin:6px 0}
+#library .check,.library-row code{overflow-wrap:anywhere}
+.library-row code{display:block;margin-top:6px;color:var(--blue)}
+.library-row .pin{color:var(--green)}

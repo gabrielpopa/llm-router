@@ -40,24 +40,30 @@ async function fixture(t,type='maya'){
         return res.end('data: {"id":"chatcmpl-demo","object":"chat.completion.chunk","model":"glm","choices":[{"index":0,"delta":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
       }
       if(req.url==='/api/models/switch'){
+        if(state.delay)await state.delay();
         state.index=Number(body.file[0]);
         state.loaded=true;
         return send({restarts:true});
       }
       if(req.url==='/api/context') state.context=body.max_context;
-      if(['/load','/models/load'].includes(req.url)) state.loaded=true;
+      if(['/load','/models/load'].includes(req.url)){
+        if(type==='llama' && body.model)state.index=Number(body.model==='glm');
+        state.loaded=true;
+      }
       if(['/unload','/models/unload'].includes(req.url)) state.loaded=false;
       return send({success:true});
     }
     switch(req.url){
       case '/props':return send(type==='llama'?{role:'router'}:{build_info:type==='maya'?'Strata ds4-0.1':'Strata 0.1.59'});
       case '/health':return send({status:'ok',model,loaded:state.loaded,max_context:state.context});
-      case '/metrics':return send({live:{state:state.busy?'generating':'idle'},requests:[{private:'never-return'}]});
+      case '/metrics':return send({hardware:{ram_used:2**30,ram_total:5*2**30},live:{state:state.busy?'generating':'idle'},requests:[{private:'never-return'}]});
       case '/api/models':return send({loaded:state.loaded,restarts:true,can_unload:true,models:['deep','glm','glm','broken'].map((m,i)=>({
         file:i+'-private.json',quant:'q'+i,model:m,running:i===state.index,ok:i!==3,settings:{context:state.context},
         context_range:{min:1024,max:16384},command:{args:['never-return']}
       }))});
       case '/models':
+        if(type==='llama')return send({data:['deep','glm'].map((id,i)=>({id,
+          status:{value:state.loaded && i===state.index?'loaded':'unloaded'}}))});
       case '/v1/models':return send({data:[{id:model,status:{value:state.loaded?'loaded':'unloaded'}}]});
       default:res.writeHead(404).end();
     }
@@ -78,7 +84,12 @@ async function fixture(t,type='maya'){
   const auth=key=>({authorization:'Bearer '+key});
   const chat=(key='owner')=>fetch(url+'/v1/chat/completions',{method:'POST',headers:auth(key),
     body:JSON.stringify({model:'lan/@work',max_tokens:800,temperature:0.4})});
-  return {state,calls,target,scheduler,list,change,url,chat,auth,dir};
+  const configure=(values)=>change(0,'automation',{automation:{mode:'replace',idleMinutes:0,
+    minRamGiB:0,minVramGiB:0,pinned:[],...values}});
+  const request=(model,key='owner')=>fetch(url+'/v1/chat/completions',{method:'POST',
+    headers:auth(key),body:JSON.stringify({model,messages:[]})});
+  const catalog=async(key='owner')=>(await(await fetch(url+'/v1/models',{headers:auth(key)})).json()).data.filter(m=>m.catalog);
+  return {state,calls,target,scheduler,list,change,url,chat,auth,dir,manager,configure,request,catalog,clientFile};
 }
 
 test('Maya library sanitizes inventory, guards busy engines and switches exact quantization',async t=>{
@@ -133,7 +144,7 @@ test('presets require explicit auto-load, protect restricted clients and apply i
 });
 
 test('Pi selects an on-demand quantization and streams from the loaded model',{skip:!process.env.TEST_PI},async t=>{
-  const {dir,change,url,calls}=await fixture(t);
+  const {dir,change,url,calls,configure}=await fixture(t);
   await change(2,'save-preset',{name:'work',params:{top_p:0.87},maxTokens:1234,auto:true});
   mkdirSync(join(dir,'extensions'));
   copyFileSync('router-models.ts',join(dir,'extensions/router-models.ts'));
@@ -147,4 +158,128 @@ test('Pi selects an on-demand quantization and streams from the loaded model',{s
   assert.deepEqual(calls[0],{path:'/api/models/switch',body:{file:'2-private.json'}});
   assert.equal(calls[1].body.model,'glm');
   assert.equal(calls[1].body.top_p,0.87);
+  await configure({});
+  const select=promisify(execFile)('pi',['--no-session','--no-tools','--provider','router','--model','catalog/glm/q1','-p','hello'],
+    {cwd:dir,timeout:14000,env:{PATH:process.env.PATH,HOME:dir,PI_CODING_AGENT_DIR:dir,PI_OFFLINE:'1'}});
+  select.child.stdin.end();
+  assert.match((await select).stdout,/OK/);
+  assert.equal(calls[2].body.file,'1-private.json');
+  assert.equal(calls[3].body.model,'glm');
+});
+
+test('catalog follows explicit load and replacement policies, variants, grants and memory limits',async t=>{
+  const {state,calls,configure,request,catalog,clientFile,list}=await fixture(t);
+  const id='catalog/glm/q2';
+  assert.deepEqual(await catalog(),[]);
+  assert.equal((await request(id)).status,404);
+  await configure({mode:'empty'});
+  const data=await catalog('extra');
+  assert.deepEqual(data.map(m=>m.id),['catalog/deep/q0','catalog/glm/q1',id]);
+  assert.equal(data[2].context_length,8192);
+  assert.equal(data[2].loaded,false);
+  assert.equal((await request(id)).status,409);
+  await configure({pinned:[(await list()).models[0].ref]});
+  assert.equal((await request(id)).status,409);
+  await configure({minRamGiB:5});
+  assert.equal((await request(id)).status,409);
+  await configure({minVramGiB:1});
+  assert.equal((await request(id)).status,409);
+  await configure({minRamGiB:4});
+  state.busy=true;
+  assert.equal((await request(id)).status,409);
+  state.busy=false;
+  const clients=JSON.parse(readFileSync(clientFile));
+  clients[0].grants[0].model='deep';
+  writeFileSync(clientFile,JSON.stringify(clients));
+  assert.deepEqual((await catalog('extra')).map(m=>m.id),['catalog/deep/q0']);
+  assert.equal((await request(id,'extra')).status,404);
+  assert.equal(calls.length,0);
+  assert.equal((await request(id)).status,200);
+  assert.equal(state.index,2);
+  assert.equal(calls[0].body.file,'2-private.json');
+  assert.equal(calls[1].body.model,'glm');
+  assert.equal((await catalog()).find(m=>m.id===id).loaded,true);
+  await configure({mode:'off'});
+  assert.equal((await request(id)).status,404);
+  assert.equal((await request('lan/glm')).status,200);
+});
+
+test('exclusive catalog requests serialize competing switches and reuse the loaded variant',async t=>{
+  const {calls,configure,request}=await fixture(t);
+  await configure({});
+  const a='catalog/glm/q1',b='catalog/glm/q2';
+  const results=await Promise.all([request(a),request(a),request(b)]);
+  assert.deepEqual(results.map(r=>r.status),[200,200,200]);
+  assert.equal(calls.filter(c=>c.path==='/v1/chat/completions').length,3);
+  assert.equal(calls[0].path,'/api/models/switch');
+  assert.equal(calls[1].path,'/v1/chat/completions');
+  const switches=calls.filter(c=>c.path==='/api/models/switch').length;
+  assert.ok(switches>=2 && switches<=3);
+});
+
+test('idle timer respects pinned, busy and queued models and an empty server can reload',async t=>{
+  const {manager,state,target,scheduler,calls,list,configure,request}=await fixture(t,'strata');
+  const slot=scheduler.slot(target);
+  const model=(await list()).models[0];
+  target.automation={idleMinutes:1,pinned:[model.ref]};
+  const tick=()=>manager.idle(target);
+  slot.lastUsed=0;
+  await tick();
+  target.automation.pinned=[];
+  slot.active=1;
+  await tick();
+  slot.active=0;
+  state.busy=true;
+  await tick();
+  state.busy=false;
+  await tick();
+  assert.equal(calls.length,0);
+  slot.lastUsed=0;
+  await tick();
+  assert.equal(state.loaded,false);
+  await configure({mode:'empty'});
+  assert.equal((await request('catalog/deep','extra')).status,200);
+  assert.deepEqual(calls.map(c=>c.path),['/unload','/load','/v1/chat/completions']);
+});
+
+test('an explicit server policy also restricts previously authorized automatic presets',async t=>{
+  const {change,configure,chat,calls}=await fixture(t);
+  await change(1,'save-preset',{name:'work',params:{},maxTokens:512,auto:true});
+  await configure({mode:'off'});
+  assert.equal((await chat()).status,409);
+  await configure({mode:'empty'});
+  assert.equal((await chat()).status,409);
+  assert.equal(calls.length,0);
+  await configure({mode:'replace'});
+  assert.equal((await chat()).status,200);
+});
+
+test('llama.cpp releases the prior model only in replace mode',async t=>{
+  const {calls,configure,request}=await fixture(t,'llama');
+  await configure({mode:'empty'});
+  assert.equal((await request('catalog/glm')).status,409);
+  assert.equal(calls.length,0);
+  await configure({});
+  assert.equal((await request('catalog/glm')).status,200);
+  assert.deepEqual(calls.map(c=>[c.path,c.body.model]),[
+    ['/models/unload','deep'],['/models/load','glm'],['/v1/chat/completions','glm']
+  ]);
+});
+
+test('requests wait through a restart, reuse one switch and recheck client revocation',async t=>{
+  const {state,calls,configure,request,clientFile}=await fixture(t);
+  await configure({});
+  const start=Promise.withResolvers(),finish=Promise.withResolvers();
+  state.delay=()=>{start.resolve();return finish.promise;};
+  const first=request('catalog/glm/q1');
+  await start.promise;
+  const again=request('catalog/glm/q1');
+  const revoked=request('catalog/glm/q2','extra');
+  await new Promise(resolve=>setTimeout(resolve,60));
+  writeFileSync(clientFile,'[]');
+  finish.resolve();
+  assert.equal((await first).status,200);
+  assert.equal((await again).status,200);
+  assert.equal((await revoked).status,401);
+  assert.deepEqual(calls.map(c=>c.path),['/api/models/switch','/v1/chat/completions','/v1/chat/completions']);
 });

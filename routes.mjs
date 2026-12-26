@@ -52,6 +52,8 @@ async function main() {
     const j=await r.json();
     if(!r.ok) throw Error(j.error?.message||j.error);
     console.log(j.backend, selected);
+    if(j.automation)console.log('Automatic loading:',j.automation.mode,'· Idle unload:',
+      j.automation.idleMinutes?j.automation.idleMinutes+' min':'off');
     console.table(j.models.map(m=>({Model:m.model,Variant:m.variant||'—',Status:m.state,Context:m.context||'—'})));
     for(const [name,p] of Object.entries(j.presets)) console.log(selected+'/@'+name,p.model,p.auto?'on demand':'loaded only');
     return;

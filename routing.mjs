@@ -35,28 +35,35 @@ export class Scheduler {
   }
   slot(route) {
     const key=new URL(route.baseUrl).origin;
-    if (!this.slots.has(key)) this.slots.set(key,{active:0,waiting:[]});
+    if (!this.slots.has(key)) this.slots.set(key,{active:0,waiting:[],lastUsed:Date.now()});
     return this.slots.get(key);
   }
   load(route) {
     const slot=this.slot(route);
     return slot.active+slot.waiting.length;
   }
-  acquire(route,res,p) {
+  acquire(route,res,p,exclusive=false) {
     const slot=this.slot(route);
+    const ready=()=>!slot.exclusive && (exclusive ? slot.active===0 : slot.active<(p?.concurrency??Infinity));
+    const drain=()=>{
+      while(slot.waiting[0]?.ready())slot.waiting.shift().wake();
+    };
     const enter=()=>{
       slot.active++;
+      slot.exclusive=exclusive;
       this.last.set(route.id,++this.sequence);
       let released=false;
       return ()=>{
-        if (released) return;
+        if(released)return;
         released=true;
         slot.active--;
-        slot.waiting.shift()?.();
+        slot.lastUsed=Date.now();
+        slot.exclusive=false;
+        drain();
       };
     };
-    if (!p || slot.active<p.concurrency) return enter();
-    if (slot.waiting.length>=p.queue) return null;
+    if(!slot.waiting.length && ready())return enter();
+    if(slot.waiting.length>=(p?.queue??8))return null;
     return new Promise(resolve=>{
       function cleanup(){
         clearTimeout(timer);
@@ -64,16 +71,14 @@ export class Scheduler {
       }
       function cancel(){
         cleanup();
-        const i=slot.waiting.indexOf(wake);
-        if (i>=0) slot.waiting.splice(i,1);
+        const i=slot.waiting.indexOf(entry);
+        if(i>=0)slot.waiting.splice(i,1);
         resolve(null);
+        drain();
       }
-      function wake(){
-        cleanup();
-        resolve(enter());
-      }
-      const timer=setTimeout(cancel,p.waitMs);
-      slot.waiting.push(wake);
+      const entry={ready,wake(){cleanup();resolve(enter());}};
+      const timer=setTimeout(cancel,p?.waitMs??30000);
+      slot.waiting.push(entry);
       res.once('close',cancel);
     });
   }

@@ -5,6 +5,70 @@ It looks up the requested model ID, substitutes the upstream model name and key,
 and streams the response back unchanged. The response can show the upstream name.
 Direct requests remain pinned. Virtual models select from eligible local servers.
 
+## Automatic model selection
+
+Open **Servers → Library → Automation → Configure** on each automatic local
+route. On DietPi, get the edit code with `ssh dietpi '~/router/routes unlock'`.
+Save the configuration and refresh `/model` in Pi. No service restart is needed.
+The **Edit** button on the server card can disable loading and idle unloading
+even if the library is unreachable.
+
+| Loading policy | What a request can do |
+| --- | --- |
+| Off (default) | Keep catalog routing disabled for this server. Ordinary direct and virtual requests continue using online models. |
+| Load only when empty | Load a requested model if the server is empty, or reuse the requested model if already loaded. Never replace another loaded model. |
+| Allow replacement when idle | Also switch away from an unpinned model once routed work finishes. This can restart the backend. |
+
+With loading enabled, **Library** shows catalog IDs. Select an entry such
+as `router/catalog/glm-5.3-flash/Maya-S24` in Pi. For OpenAI Chat Completions
+send `catalog/glm-5.3-flash/Maya-S24` as the model. Use the exact ID returned
+by `GET /v1/models`. The catalog excludes incomplete configurations and
+ambiguous duplicate variants on a server. An entry with `available: false`
+is installed but currently blocked. Client keys need a matching route or
+upstream model grant. A route-wide grant covers all installed variants.
+Reserve the route ID `catalog` for this feature.
+
+When multiple servers offer the same model and variant, the router prefers
+a loaded copy, then less busy servers and more reported free memory.
+Catalog and preset requests hold exclusive access to that server through
+the response. Requests waiting behind them use the queue and wait limits
+in routing.json (defaults of 8 requests and 30 seconds without that file).
+Long loads can exceed the queue deadline. Increase waitMs up to 300000
+if needed. A client timeout cannot cancel a switch already sent upstream.
+Maya switches by configuration, Strata can reload its configured model,
+and llama.cpp router mode can unload one previous model before loading
+another. A failed switch can leave a server empty. The router cannot track
+clients that bypass it or protect a conversation between requests.
+
+**Keep loaded** protects selected variants from automatic replacement and
+idle unloading. It does not start them at boot. Manual library actions
+remain available. The idle timer is independent of loading and defaults to
+zero (disabled). It measures inactivity per server, checks once a minute
+and resets on restart. RAM and VRAM limits use reported free GiB before
+loading. A nonzero minimum requires a valid reading. They are minimums,
+not estimates of whether a model fits. Maya and Strata must also confirm
+the engine is idle or unloaded. Use one router per managed endpoint to
+avoid conflicting operations.
+
+Example `automation` object inside a followLoaded route in routes.json
+(the dashboard stores pinned configuration references in the array):
+
+```json
+{
+  "automation": {
+    "mode": "empty",
+    "idleMinutes": 0,
+    "minRamGiB": 0,
+    "minVramGiB": 0,
+    "pinned": []
+  }
+}
+```
+
+Valid modes are `off`, `empty` and `replace`. Previously authorized
+on-demand presets keep their behavior until you save an automation
+policy. After that, its limits also apply to automatic presets.
+
 ## Model library and on-demand loading
 
 Open [the dashboard](http://127.0.0.1:8787/) and select **Library** on a server.
@@ -178,7 +242,10 @@ ROUTER_DASHBOARD_PASSWORD to a separate random password in .env. Restart
 the router. Clients on the same /24 can open http://<LAN-IP>:8787/ as
 `router` with that password. To allow anyone on that /24 to view the dashboard,
 remove ROUTER_DASHBOARD_PASSWORD and set ROUTER_DASHBOARD_ALLOW_LAN=1
-in .env, then restart. Changes still require an edit code.
+in .env, then restart. To include a VPN subnet, set
+`ROUTER_DASHBOARD_VPN_SUBNET=10.0.0.0/24` in .env. This optional setting
+accepts one additional IPv4 /24. VPN clients use the same LAN URL and
+login settings. Changes still require an edit code.
 Use only on trusted networks. HTTP sends
 credentials and edit codes without encryption. Loopback access is unchanged.
 Do not expose dashboard paths through a proxy. Restrict any reverse proxy

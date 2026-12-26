@@ -124,6 +124,18 @@ try{
   await page.getByText('Library',{exact:true}).first().click();
   const lib=page.locator('#library');
   await lib.getByText('Loaded',{exact:true}).waitFor();
+  await lib.locator('.automation button').click();
+  await lib.locator('[name=mode]').selectOption('replace');
+  await lib.locator('[name=idleMinutes]').fill('15');
+  await lib.locator('[name=pinned]').first().check();
+  await lib.locator('[name=code]').fill('demo-code');
+  await lib.getByText('Confirm save automation').click();
+  await lib.getByText(/Replace when idle/).waitFor();
+  await lib.getByText('catalog/glm-5.3-flash/EXL3-3.05bpw').waitFor();
+  await lib.getByText(/Pinned · protected/).waitFor();
+  const config=JSON.parse(readFileSync(join(cwd,'routes.json')))[0].automation;
+  assert.equal(config.idleMinutes,15);
+  assert.equal(config.pinned.length,1);
   await page.screenshot({path:'/tmp/router-library.png'});
   await lib.getByText('New preset',{exact:true}).first().click();
   await lib.locator('[name=preset]').fill('work');

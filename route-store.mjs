@@ -87,6 +87,8 @@ export function updateRoute(file, original, oldID, values) {
         keyEnv = stem + '_' + n + '_KEY';
     }
     route = { ...old, id, baseUrl, ...(model === 'auto' ? {followLoaded:true} : {model}), keyEnv, contextWindow, maxTokens };
+    if (old?.baseUrl!==baseUrl || model!=='auto') delete route.automation;
+    if(values.disableAutomation && route.automation)route.automation={...route.automation,mode:'off',idleMinutes:0};
     if (model === 'auto') delete route.model;
     else delete route.followLoaded;
     if (old) routes[routes.indexOf(old)] = route;

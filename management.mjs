@@ -1,3 +1,5 @@
+import { settings, validateAutomation } from './config.mjs';
+import { blocked, resources, catalogId } from './orchestration.mjs';
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { local } from './routing.mjs';
@@ -39,13 +41,14 @@ function modelRow(target,backend,model,config,values) {
   return {ref,model,...values};
 }
 
-async function inventory(target) {
+async function inventory(target,metrics=false) {
   requireState(target && local(target) && target.followLoaded && new URL(target.baseUrl).pathname==='/v1',
     'Management requires a local, automatic /v1 route.',400);
   const optional=path=>call(target,path).catch(()=>null);
-  const [props,health]=await Promise.all([optional('/props'),optional('/health')]);
+  const [props,health,usage]=await Promise.all([optional('/props'),optional('/health'),
+    metrics?optional('/metrics'):null]);
   const build=String(props?.build_info||'');
-  let backend,models;
+  let backend,models,uncertain=false;
   const files=new Map();
   if (/^Strata ds4/i.test(build) || typeof health?.unloaded==='boolean' && health?.model_label) {
     backend='Maya';
@@ -68,6 +71,7 @@ async function inventory(target) {
       files.set(row.ref,m.file);
       return row;
     });
+    uncertain=typeof data.loaded!=='boolean' || (data.loaded && models.filter(m=>m.loaded).length!==1);
   } else if (/^Strata\b/i.test(build) || /^strata/i.test(health?.service||'')) {
     backend='Strata';
     requireState(text(health?.model) && typeof health.loaded==='boolean','Cannot determine Strata load state.',503);
@@ -90,8 +94,11 @@ async function inventory(target) {
         canLoad:['unloaded','sleeping'].includes(state),canUnload:loaded||state==='sleeping'});
     });
   }
+  if(backend==='llama.cpp')uncertain=models.some(m=>!m.available);
   const stamp=tag(models.map(m=>[m.ref,m.state,m.context]));
-  return {backend,models,stamp,files};
+  return {backend,models,stamp,files,uncertain,free:resources(usage?.hardware??props?.hardware),
+    busy:usage?.live && (!['idle','unloaded'].includes(usage.live.state) ||
+      !!(usage.live.queued || usage.live.active || usage.live.writing))};
 }
 
 function storePreset(target,model,input,file,original) {
@@ -138,21 +145,74 @@ export class ModelManager {
     this.deadlineMs=deadlineMs;
   }
   job(target){return this.jobs.get(new URL(target.baseUrl).origin);}
+  changing=new WeakMap();
+  async discover(target){
+    // Use this inventory only for queue placement during a restart. Admission rechecks live state.
+    if(this.changing.has(target))return this.changing.get(target);
+    let timer;
+    try{
+      return await Promise.race([inventory(target,true),new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new ManagementError('Inventory timed out.',503)),1800);
+      })]);
+    }finally{clearTimeout(timer);}
+  }
   async list(target) {
-    const {backend,models,stamp}=await inventory(target);
-    return {backend,models,stamp,job:this.job(target),presets:target.presets??{},limit:target.maxTokens};
+    const inv=await inventory(target,true);
+    const {backend,models,stamp,free}=inv;
+    return {backend,stamp,free,automation:settings(target),job:this.job(target),
+      models:models.map(m=>({...m,catalogId:catalogId(m),blocked:blocked(target,inv,m)})),
+      presets:target.presets??{},limit:target.maxTokens};
+  }
+  async idle(target,current=()=>true) {
+    const cfg=settings(target);
+    if(!cfg.idleMinutes || this.job(target))return;
+    const slot=this.scheduler.slot(target);
+    const eligible=()=>!this.scheduler.load(target) && Date.now()-slot.lastUsed>=cfg.idleMinutes*60000;
+    if(!eligible())return;
+    const inv=await inventory(target,true);
+    if(inv.uncertain || inv.busy){slot.lastUsed=Date.now();return;}
+    const m=inv.models.find(m=>m.loaded && m.canUnload && !cfg.pinned.includes(m.ref));
+    if(!m || !eligible() || !current())return;
+    await this.change(target,{action:'unload',stamp:inv.stamp,ref:m.ref,guard:current},null,null);
+  }
+  async activate(target,entry,guard){
+    const inv=await inventory(target,true);
+    const m=inv.models.find(m=>m.ref===entry.ref && m.model===entry.model);
+    requireState(m?.available,'Model configuration changed. Refresh the catalog.');
+    if(!m.loaded){
+      const reason=blocked(target,inv,m);
+      requireState(!reason,reason);
+      requireState(guard(),'Request cancelled or permissions changed.');
+      return this.change(target,{action:'load',ref:m.ref,stamp:inv.stamp,guard},null,null,true);
+    }
+    return m;
   }
   async change(target,input,file,original,internal=false) {
     const origin=new URL(target.baseUrl).origin;
     requireState(!this.job(target),'Another model operation is in progress.');
     const {action}=input;
-    const configOnly=['save-preset','delete-preset'].includes(action);
-    if(!configOnly) requireState(this.scheduler.load(target)===(internal?1:0),'Server is handling requests. Try again when idle.');
+    const configOnly=['save-preset','delete-preset','automation'].includes(action);
+    if(!configOnly) requireState(internal?this.scheduler.slot(target).active===1:this.scheduler.load(target)===0,'Server is handling requests. Try again when idle.');
     this.jobs.set(origin,action);
     try {
-      const inv=await inventory(target);
-      requireState(internal || inv.stamp===input.stamp,'Inventory changed. Refresh before trying again.');
+      const inv=await inventory(target,internal);
+      requireState(inv.stamp===input.stamp || (internal && !input.stamp),'Inventory changed. Refresh before trying again.');
+      if(action==='automation'){
+        const cfg=input.automation;
+        try{validateAutomation(cfg);}catch{throw new ManagementError('Invalid automation settings.',400);}
+        requireState(cfg.pinned.every(ref=>inv.models.some(m=>m.ref===ref && m.available)),'Invalid pinned configuration.');
+        const routes=JSON.parse(original);
+        routes.find(r=>r.id===target.id).automation=Object.fromEntries(Object.keys(settings({})).map(k=>[k,cfg[k]]));
+        save([[file,original,JSON.stringify(routes,null,2)+'\n']]);
+        this.scheduler.slot(target).lastUsed=Date.now();
+        return;
+      }
       const m=inv.models.find(m=>m.ref===input.ref);
+      if(internal && target.automation && m) {
+        requireState(!inv.busy,'The engine is busy.');
+        const reason=blocked(target,inv,m);
+        requireState(!reason,reason);
+      }
       if(action!=='delete-preset') requireState(m && m.available,'Unknown or incomplete model configuration.');
       if(configOnly) return storePreset(target,m,input,file,original);
       const maya=inv.backend==='Maya';
@@ -161,6 +221,7 @@ export class ModelManager {
         requireState((live?.state==='idle' || (action==='load' && live?.state==='unloaded')) && !live.queued && !live.active && !live.writing,
           'The engine is busy or idle status is unavailable.');
       }
+      if(typeof input.guard==='function')requireState(input.guard(),'Request cancelled or configuration changed.');
       if(action==='context') {
         const n=input.context;
         requireState(maya && m.range && m.loaded && positive(n) && n>=m.range.min && n<=m.range.max,
@@ -168,6 +229,26 @@ export class ModelManager {
         await call(target,'/api/context',{max_context:n});
       } else {
         requireState(action==='load'?m.canLoad:action==='unload'&&m.canUnload,'Action is not available.');
+        if(internal)this.changing.set(target,inv);
+        if(internal && target.automation && inv.backend==='llama.cpp'){
+          const previous=inv.models.find(other=>other.ref!==m.ref && (other.loaded || other.state==='sleeping'));
+          if(previous){
+            await call(target,'/models/unload',{model:previous.model});
+            const until=Date.now()+this.deadlineMs;
+            let empty=false;
+            while(Date.now()<until){
+              await sleep(this.pollMs);
+              const check=await inventory(target,true);
+              const next=check.models.find(row=>row.ref===m.ref);
+              if(check.models.some(row=>row.loaded || row.state==='sleeping' || row.state==='unloading'))continue;
+              requireState(next?.canLoad && !blocked(target,check,next),'Cannot load requested model after unloading.');
+              empty=true;
+              break;
+            }
+            requireState(empty,'Previous model did not unload in time.',504);
+            requireState(input.guard(),'Request cancelled or configuration changed.');
+          }
+        }
         if(maya && !m.selected) {
           const result=await call(target,'/api/models/switch',{file:inv.files.get(m.ref)});
           requireState(result.restarts!==false,'Maya requires a manual restart to switch.');
@@ -186,12 +267,16 @@ export class ModelManager {
           if(action!=='unload' && current.loaded && (action!=='context'||current.context===input.context)) {
             const health=await call(target,'/health');
             if(health.status==='ok' && (!health.model || health.model===m.model) &&
-               (action!=='context'||health.max_context===input.context)) return;
+               (action!=='context'||health.max_context===input.context)) return current;
           }
         } catch { /* The backend can restart during model changes. */ }
       }
       throw new ManagementError('Change submitted but not verified. Refresh to check the engine.',504);
-    } finally { this.jobs.delete(origin); }
+    } finally {
+      if(!configOnly)this.scheduler.slot(target).lastUsed=Date.now();
+      this.changing.delete(target);
+      this.jobs.delete(origin);
+    }
   }
   async prepare(target,preset,clientGone) {
     const resolve=async()=> (await inventory(target)).models.find(m=>m.ref===preset.ref && m.model===preset.model);
@@ -200,7 +285,7 @@ export class ModelManager {
     if (!model.loaded) {
       requireState(preset.auto,'Load the model in the dashboard or enable on-demand loading for this preset.');
       requireState(!clientGone?.(),'Client disconnected.');
-      await this.change(target,{action:'load',ref:preset.ref},null,null,true);
+      await this.change(target,{action:'load',ref:preset.ref,guard:()=>!clientGone?.()},null,null,true);
       model=await resolve();
     }
     requireState(model?.loaded,'Could not verify the selected model.');

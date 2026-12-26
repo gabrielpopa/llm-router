@@ -74,14 +74,22 @@ test('LAN dashboard requires opt-in, same subnet, matching host and dedicated lo
   const socket={localAddress:lanHost,localPort:8787,remoteAddress:'192.168.1.10'};
   const headers={host:lanHost+':8787','x-router-dashboard':'1'};
   const authorization='Basic '+Buffer.from('router:secret').toString('base64');
-  async function check(extra={},peer=socket.remoteAddress,password='secret',allowLan=false){
+  async function check(extra={},peer=socket.remoteAddress,password='secret',allowLan=false,vpnSubnet){
     let status;
     const res={setHeader(){},writeHead(code){status=code},end(){}};
     await dashboard({socket:{...socket,remoteAddress:peer},headers:{...headers,...extra},
-      url:'/dashboard/stats',method:'GET'},res,{lanHost,password,allowLan,stats:{report:()=>({})}});
+      url:'/dashboard/stats',method:'GET'},res,{lanHost,password,allowLan,vpnSubnet,stats:{report:()=>({})}});
     return status;
   }
+  const vpn='10.0.0.0/24';
   assert.equal(await check({},undefined,'',true),200);
+  assert.equal(await check({},undefined,'',true,vpn),200);
+  assert.equal(await check({},'10.0.0.2','',true),403);
+  assert.equal(await check({},'10.0.0.2','',true,vpn),200);
+  assert.equal(await check({},'10.0.1.2','',true,vpn),403);
+  assert.equal(await check({},'10.0.0.2','',false,vpn),403);
+  assert.equal(await check({},'10.0.0.2','secret',true,vpn),401);
+  assert.equal(await check({origin:'http://other'},'10.0.0.2','',true,vpn),403);
   assert.equal(await check({},'192.168.2.10','',true),403);
   assert.equal(await check({},undefined,'secret',true),401);
   assert.equal(await check(),401);

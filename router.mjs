@@ -1,5 +1,6 @@
+import { discover, catalogEntries, order } from './orchestration.mjs';
 import { capabilities, serverProps } from './capabilities.mjs';
-import { validateRoutes } from './config.mjs';
+import { settings, validateRoutes } from './config.mjs';
 export { validateRoutes };
 import http from 'node:http';
 import { identify, permits } from './keys.mjs';
@@ -117,7 +118,8 @@ export function checkRoutes(routes, env) {
   }), true);
 }
 
-async function listModels(targets,client,p) {
+async function listModels(targets,client,p,manager) {
+  const inventory=discover(manager,targets,client);
   const entries = [];
   const rows=(await inspect(targets,true)).filter(row=>permits(client,targets.get(row.id),row.model));
   for (const row of rows) {
@@ -140,7 +142,7 @@ async function listModels(targets,client,p) {
       entries.push(entry);
     }
   }
-  return entries.concat(catalog(rows,p,targets));
+  return entries.concat(catalog(rows,p,targets),catalogEntries(await inventory));
 }
 
 function buildTargets(routes, env, key) {
@@ -176,6 +178,7 @@ export function createRouter(routes, env, file, options = {}) {
       try {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
+          vpnSubnet:env.ROUTER_DASHBOARD_VPN_SUBNET,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
           file,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
@@ -205,7 +208,7 @@ export function createRouter(routes, env, file, options = {}) {
       return json(res, 200, { service: 'llm-router', uptime: Math.floor(process.uptime()), routes: await inspect(targets) });
     }
     if (req.method === 'GET' && path === '/v1/models') {
-      return json(res, 200, { object: 'list', data: await listModels(allowed,client,p) });
+      return json(res, 200, { object: 'list', data: await listModels(allowed,client,p,manager) });
     }
     if (req.method !== 'POST' || !paths.has(path)) return fail(res, 404, 'Unknown endpoint');
 
@@ -228,8 +231,10 @@ export function createRouter(routes, env, file, options = {}) {
     if (typeof body?.model !== 'string') return fail(res, 400, 'Missing model');
     const alias=body.model.split('/',1)[0];
     const direct=targets.get(alias);
+    const installed=alias==='catalog' && !direct && body.model.startsWith('catalog/');
+    if(installed && path!=='/v1/chat/completions')return fail(res,400,'Catalog models require Chat Completions');
     const smart=!direct && virtual(body.model,p);
-    if (!smart && (!direct || (!direct.followLoaded && body.model!==alias))) return fail(res,404,'Unknown model');
+    if (!installed && !smart && (!direct || (!direct.followLoaded && body.model!==alias))) return fail(res,404,'Unknown model');
     if (smart && path!=='/v1/chat/completions') return fail(res,400,'Virtual models require Chat Completions');
     if (direct && !allowed.has(alias)) return fail(res,403,'Route not allowed');
     const presetName=body.model.startsWith(alias+'/@') ? body.model.slice(alias.length+2) : null;
@@ -238,9 +243,15 @@ export function createRouter(routes, env, file, options = {}) {
       return fail(res,403,'Preset unavailable to this client or endpoint');
     if (!scheduler.rate(client)) return fail(res,429,'Client request limit reached');
     if (res.destroyed) return;
-    const tracking=options.stats?.track(direct || {id:alias},res,client.name,preset?body.model:alias);
+    const tracking=options.stats?.track(direct || {id:alias},res,client.name,preset||installed?body.model:alias);
     let choices;
-    if (smart) {
+    if(installed){
+      const groups=await discover(manager,allowed,client,body.model);
+      const matches=groups.get(body.model);
+      if(!matches)return fail(res,404,'Model unavailable. Check your grants and refresh the catalog.');
+      choices=order(matches,scheduler).map(({target,m})=>({id:target.id,model:m.model,entry:m}));
+      if(!choices.length)return fail(res,409,matches[0].reason);
+    } else if (smart) {
       const members=[...allowed.values()].filter(r=>p.members.includes(r.id) && local(r) && !manager.job(r));
       const rows=(await inspect(members,true)).filter(r=>permits(client,allowed.get(r.id),r.model));
       let speeds;
@@ -254,13 +265,16 @@ export function createRouter(routes, env, file, options = {}) {
       if (res.destroyed) return;
       const target=allowed.get(row.id);
       const retry=index+1<choices.length;
-      if(manager.job(target)) {
+      const slot=scheduler.slot(target);
+      if(manager.job(target) && !slot.exclusive) {
         if(retry) continue;
         return fail(res,503,'Model change in progress');
       }
-      const waiting=p && scheduler.load(target)>=p.concurrency;
+      const exclusive=!!(installed || preset);
+      const waiting=slot.exclusive || slot.waiting.length || (exclusive && slot.active) ||
+        (p && slot.active>=p.concurrency);
       if (tracking) Object.assign(tracking.item,{route:row.id,model:row.model??null,queued:Boolean(waiting)});
-      const release=await scheduler.acquire(target,res,p);
+      const release=await scheduler.acquire(target,res,p,exclusive);
       if (!release) {
         if (res.destroyed) return;
         if (retry) continue;
@@ -279,11 +293,26 @@ export function createRouter(routes, env, file, options = {}) {
             if (!client) return fail(res,401,'Client key revoked');
           } catch { return fail(res,503,'Configuration unavailable'); }
         }
-        if (preset) {
+        const currentRequest=()=>{
+          if(res.destroyed)return false;
+          if(file)refresh();
+          const current=identify(req.headers.authorization,key,options.clientFile);
+          return targets.get(target.id)===target && current && permits(current,target,row.model);
+        };
+        if(installed){
+          if(!currentRequest())return fail(res,409,'Route or permissions changed. Refresh and retry.');
+          const active=await manager.activate(target,row.entry,currentRequest);
+          if(res.destroyed)return;
+          if(!currentRequest())return fail(res,409,'Route or permissions changed. Refresh and retry.');
+          const props=await serverProps(target,row.model);
+          Object.assign(row,capabilities(target,{id:row.model,context_length:active.context},props));
+          if(!currentRequest())return fail(res,409,'Route or permissions changed. Refresh and retry.');
+        } else if (preset) {
           if (file) refresh();
           if (targets.get(target.id)!==target) return fail(res,409,'Preset changed. Refresh and retry.');
-          const model=await manager.prepare(target,preset,()=>res.destroyed);
+          const model=await manager.prepare(target,preset,()=>!currentRequest());
           if(res.destroyed) return;
+          if(!currentRequest())return fail(res,409,'Preset changed. Refresh and retry.');
           row.model=model.model;
           body={...preset.params,...body};
           const limit=Math.min(preset.maxTokens,target.maxTokens,model.context||target.contextWindow);
@@ -305,7 +334,7 @@ export function createRouter(routes, env, file, options = {}) {
           tracking.item.attempts++;
         }
         res.setHeader('x-router-route',target.id);
-        const outcome=await forward(target,path,smart?payload(body,row):{...body,model:row.model},res,tracking,retry);
+        const outcome=await forward(target,path,smart||installed?payload(body,row):{...body,model:row.model},res,tracking,retry);
         if (!outcome || res.destroyed) return;
         if (outcome.retry) { res.removeHeader('x-router-route'); continue; }
         return fail(res,outcome.status,outcome.message || 'Upstream unavailable');
@@ -315,6 +344,31 @@ export function createRouter(routes, env, file, options = {}) {
       } finally { release(); }
     }
 
+  });
+
+  // The idle policy also works when the router runs without --monitor.
+  let checking=false;
+  async function checkIdle(){
+    if(checking || !server.listening)return;
+    checking=true;
+    try{
+      if(file)refresh();
+      await Promise.all([...targets.values()].filter(t=>settings(t).idleMinutes).map(async target=>{
+        try{
+          await manager.idle(target,()=>{
+            if(file)refresh();
+            return server.listening && targets.get(target.id)===target;
+          });
+        }catch(e){console.warn('Idle check skipped',target.id,e instanceof ManagementError?e.message:'Unavailable');}
+      }));
+    }catch{console.warn('Idle check skipped. Check routes.json.');}
+    finally{checking=false;}
+  }
+  server.once('listening',()=>{
+    for(const target of targets.values())scheduler.slot(target);
+    const interval=setInterval(checkIdle,60000);
+    interval.unref();
+    server.once('close',()=>clearInterval(interval));
   });
 
   server.monitor = () => {

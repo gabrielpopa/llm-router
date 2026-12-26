@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import { clientList, changeClient, ClientError } from './keys.mjs';
 import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -20,7 +21,7 @@ function authorized(value) {
 }
 
 const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
-export async function dashboard(req,res,{stats,file,clientFile,health,manager,target,lanHost,password,allowLan=false}) {
+export async function dashboard(req,res,{stats,file,clientFile,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
   const send = (code,body) => {
     res.writeHead(code,{'content-type':'application/json'});
     res.end(JSON.stringify(body));
@@ -33,8 +34,9 @@ export async function dashboard(req,res,{stats,file,clientFile,health,manager,ta
   const {remoteAddress,localAddress} = req.socket;
   const local = ['127.0.0.1','::1','::ffff:127.0.0.1'].includes(remoteAddress) &&
     ['localhost','127.0.0.1','[::1]'].some(h=>host===h+':'+port);
-  const lan = (password || allowLan) && lanHost && localAddress===lanHost && host===lanHost+':'+port &&
-    remoteAddress.startsWith(lanHost.slice(0,lanHost.lastIndexOf('.')+1)) && lanHost.includes('.');
+  const subnet=ip=>ip.slice(0,ip.lastIndexOf('.')+1)+'0/24';
+  const lan = (password || allowLan) && isIPv4(lanHost) && localAddress===lanHost && host===lanHost+':'+port &&
+    isIPv4(remoteAddress) && (subnet(remoteAddress)===subnet(lanHost) || subnet(remoteAddress)===vpnSubnet);
   if ((!local && !lan) || req.headers.forwarded || req.headers['x-forwarded-for'] ||
       (req.headers.origin && req.headers.origin !== 'http://'+host))
     return send(403,{error:'Dashboard access denied'});
@@ -65,8 +67,8 @@ export async function dashboard(req,res,{stats,file,clientFile,health,manager,ta
   if (req.method==='GET' && url.pathname==='/dashboard/servers') {
     const id = url.searchParams.get('id');
     const rows = await health(id);
-    const routes=JSON.parse(original).filter(r=>!id || r.id===id).map(({id,baseUrl,model,contextWindow,maxTokens})=>({
-      id,baseUrl,model,contextWindow,maxTokens,health:rows.find(r=>r.id===id)
+    const routes=JSON.parse(original).filter(r=>!id || r.id===id).map(({id,baseUrl,model,contextWindow,maxTokens,automation})=>({
+      id,baseUrl,model,contextWindow,maxTokens,automation,health:rows.find(r=>r.id===id)
     }));
     return send(200,{revision,routes});
   }
