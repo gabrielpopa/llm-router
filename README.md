@@ -134,6 +134,7 @@ server. The response body and streamed events retain the upstream ID.
 | Pi model | Selection |
 | --- | --- |
 | `router/auto` | Prefer capacity and low load, then score models using configurable weights |
+| `router/task` | Detect the task locally and select a permitted local server |
 | `router/fast` | Lowest measured first-token latency among servers with capacity |
 | `router/coding` | Coding probe pass rate, then configured route preference |
 | `router/vision` | Requires advertised image support |
@@ -155,6 +156,45 @@ For a missing speed measurement, the router uses load and discovery latency.
 Speed and first-token latency use exponential smoothing per route and model.
 The latest observation gets 35% weight. Up to 3,000 requests from the
 last 24 hours are considered. Client disconnects do not count as errors.
+
+### Task-aware routing
+
+Select `router/task` in Pi or send `"model": "task"` to Chat Completions.
+This built-in alias uses only currently loaded local members of
+`routing.json`. It never loads an unloaded model or contacts a cloud
+provider for classification. Selecting it leaves `auto`, explicit model
+IDs and existing strategies unchanged.
+
+The router applies local rules to the latest user message (up to 8,192
+characters). An image anywhere in the forwarded context requires vision.
+The classifier ignores system instructions, tool descriptions and earlier
+text. Short or ambiguous prompts can be misclassified. Select an explicit
+model when the destination matters.
+
+| Task | Automatic selection |
+| --- | --- |
+| Coding | Coding benchmark, then configured coding servers when unmeasured |
+| Reasoning | Reasoning benchmark, then reasoning capability when unmeasured |
+| Translation | General quality score unless a translation member is preferred |
+| Vision | Vision-capable members ranked by quality |
+| Simple questions | First-token latency, using estimated duration when latency is unknown |
+| General | Local mean benchmark score or configured cloud quality preference |
+
+Ties favor lower load and then member order. The router returns the
+category in `X-Router-Task`. **Benchmarks → Routing decisions** shows
+the category and selection reason. Prompt text is not stored there.
+
+For custom routing, choose **Virtual Models → Create model → Task-aware**.
+Add members and optionally select one preference for each task. Only
+eligible members can be preferred. Group permissions, output limits, paid
+cloud settings, budgets, exclusions and fallback rules still apply. A
+custom group with authorized cloud members can send conversation history
+to a provider for inference. Use local members only for private groups.
+
+Use **Virtual Models → Test task routing** for the local alias or **Test
+routing** on a saved group. Enter a sample message and choose a key.
+Select Vision to simulate an image. Previews send sample text to the
+router in a POST body and perform no inference or model loading.
 
 ### Benchmarks and adaptive routing
 
@@ -269,6 +309,68 @@ usage. One client call produces one history row with the final destination
 and attempt count. Historical requests made before this update appear
 under primary. Reusing a client name combines its history.
 
+
+## Custom virtual models
+
+Open **Virtual Models → Create model**. Choose an ID such as `my-coder`,
+add members and put them in order using the arrows or drag and drop.
+Select the API keys that may use this group. Run `~/router/routes unlock`
+on the router host and enter the edit code to save. The dashboard can
+also duplicate, disable, edit or delete groups. To change the ID,
+duplicate the group and retire the old one.
+
+- **Follow route** uses whatever is loaded on a dynamic server, or the
+  configured model of a fixed route.
+- **Pin** entries show the exact loaded model as `server / model`. The
+  member becomes unavailable if the server switches models.
+- **Library** entries select a specific installed model and variant on a
+  server with automation enabled. Enable **Load library models** to start
+  unloaded members. Server replacement, pinned model and memory rules
+  still apply. The group setting is independent of benchmark-based cold
+  selection for `auto`.
+- **Cloud** entries come from published providers. The selected key
+  must already have automatic access to each cloud model under **Policies**.
+  Adding a cloud member can send conversation history and tool output to
+  the provider. Paid models need **Allow paid cloud**. The optional price
+  limit applies to each of the input and output rates per million tokens.
+  A zero cap excludes paid models. Global and key budgets still apply.
+
+The group key list is an additional restriction. It grants no underlying
+model access. Rotating a client key removes its group access until you
+select the new key and save. Minimum context is a capacity requirement,
+not a prompt token count. Required capabilities are checked even when an
+individual request does not use them. Existing benchmark exclusions apply.
+
+| Strategy | Selection |
+| --- | --- |
+| Priority | First eligible member in the configured order |
+| Task-aware | Detect the task and prefer its configured member, then use task-specific ranking |
+| Fastest | Lowest estimated duration using token speed, first-token latency and known load time |
+| Cheapest | Lowest estimated request cost, with local inference counted as zero |
+| Best quality | Highest mean local benchmark pass rate or configured cloud quality preference |
+| Round robin | Rotate through eligible members, resetting on edits or restart |
+| Least busy | Fewest active and queued requests at the upstream origin |
+| Random | Shuffle eligible members for this request |
+
+Member order breaks ties. Measured candidates rank ahead of unknowns.
+**Allow fallback** permits safe retries when global routing also allows
+them. Cloud rejection retries also require the setting in **Cloud settings**.
+Explicit member order never overrides permissions, price limits or
+availability.
+
+Use **Test routing** to preview selection for a key, optionally requiring
+tools, vision, reasoning or an output limit. This checks inventory and
+uses the sample message when provided. It does not run inference, switch
+models, reserve money or advance round robin. Availability, queue load,
+request size and random ordering can change the live result.
+
+Groups are stored in the router host's `router.sqlite`. No service restart
+is required. Refresh Pi's model list and select `router/my-coder`.
+OpenAI-compatible clients send `"model": "my-coder"` to
+`POST /v1/chat/completions`. Discovery advertises an enabled group only
+when the key has an eligible member. It reports conservative context and
+output limits across eligible members. Groups contain concrete models or
+server routes only, so they cannot refer to other groups.
 
 ## Dashboard and history
 

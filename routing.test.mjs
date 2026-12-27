@@ -65,7 +65,7 @@ async function fixture(t) {
 test('discovery and routing respect measured speed, capability, availability and context',async t=>{
   const {chat,list,states,calls}=await fixture(t);
   const rows=await list();
-  assert.deepEqual(rows.slice(2).map(r=>r.id),['auto','fast','coding','vision','reasoning','large-context','local-only','balanced','efficient','available']);
+  assert.deepEqual(rows.slice(2).map(r=>r.id),['auto','fast','coding','vision','reasoning','large-context','local-only','balanced','efficient','available','task']);
   assert.equal(rows.find(r=>r.id==='auto').context_length,8192);
   assert.equal(rows.find(r=>r.id==='large-context').context_length,65536);
   for(const name of ['a','b','fast','auto','coding','large-context','vision','reasoning','local-only'])
@@ -187,4 +187,143 @@ test('benchmark preferences apply to virtual discovery and decisions while direc
   assert.equal(calls.at(-1).id,'b');
   assert.equal(store.decisions().length,4);
   assert.equal(stats.report().totals.requests,5);
+});
+
+function configureGroup(f,overrides={}){
+  const store=f.stats.virtuals;
+  const users=[{name:'primary'}];
+  if(overrides.keys)users.push(...JSON.parse(readFileSync(f.clientFile)));
+  const input={action:'save',id:'my-coder',version:store.find(overrides.id??'my-coder')?.version??null,
+    minContext:0,maxPrice:null,strategy:'priority',enabled:true,keys:['primary'],fallback:true,
+    members:['local/a','local/b'],...overrides};
+  store.change(input,users,new Set(['a','b']),new Set(['local/a','local/b','pin/a/a-model']));
+  return input;
+}
+
+test('custom groups track swaps, respect caps and choose the next eligible member',async t=>{
+  const f=await fixture(t);
+  const {chat,list,states,calls,stats}=f;
+  const input=configureGroup(f);
+  assert.throws(()=>configureGroup(f,{id:'auto'}),/distinct/);
+  assert.throws(()=>configureGroup(f,{members:['my-coder']}),/Unknown member/);
+  assert.throws(()=>configureGroup(f,{version:null}),/changed/);
+  assert.equal((await list()).find(m=>m.id===input.id).context_length,8192);
+  assert.equal((await chat(input.id)).status,200);
+  assert.equal(calls.at(-1).body.model,'a-model');
+  states.a.status=503;
+  assert.equal((await chat(input.id)).headers.get('x-router-route'),'b');
+  configureGroup(f,{fallback:false});
+  assert.equal((await chat(input.id)).status,503);
+  states.a.status=200;
+  configureGroup(f,{minContext:16000,vision:true,tools:true,reasoning:true});
+  assert.equal((await list()).find(m=>m.id===input.id).context_length,65536);
+  assert.equal((await chat(input.id)).headers.get('x-router-route'),'b');
+  configureGroup(f,{members:['pin/a/a-model']});
+  states.a.model='replacement';
+  assert.equal((await chat(input.id)).status,503);
+  assert.ok(!(await list()).some(m=>m.id===input.id));
+  configureGroup(f);
+  assert.equal((await chat(input.id)).status,200);
+  assert.equal(calls.at(-1).body.model,'replacement');
+  stats.virtuals.change({id:input.id,version:stats.virtuals.find(input.id).version,action:'delete'});
+  assert.equal((await chat(input.id)).status,404);
+});
+
+test('custom assignments require existing model grants and expire on key rotation',async t=>{
+  const f=await fixture(t);
+  const key=f.keys('add','reader','b/b-model');
+  const {id}=configureGroup(f,{keys:['reader']});
+  assert.equal((await f.chat(id)).status,404);
+  assert.equal((await f.chat(id,key)).headers.get('x-router-route'),'b');
+  f.states.b.model='other';
+  assert.equal((await f.chat(id,key)).status,503);
+  f.states.b.model='b-model';
+  const next=f.keys('rotate','reader');
+  assert.equal((await f.chat(id,next)).status,404);
+  assert.ok(!(await f.list(next)).some(m=>m.id===id));
+});
+
+test('custom ordering uses measurements, queues, stable rotation and key checks after waiting',async t=>{
+  const f=await fixture(t);
+  const {stats,chat,states,calls}=f;
+  const select=async strategy=>(await chat(configureGroup(f,{strategy}).id)).headers.get('x-router-route');
+  for(const [route,speed,coding] of [['a',5,0],['b',90,1]])
+    stats.learning.record({started:Date.now(),route,model:route+'-model',status:'complete',speed,coding});
+  assert.equal(await select('fastest'),'b');
+  assert.equal(await select('quality'),'b');
+  assert.equal(await select('round-robin'),'a');
+  await f.list();
+  assert.equal((await chat('my-coder')).headers.get('x-router-route'),'b');
+  assert.ok(['a','b'].includes(await select('random')));
+  const held=Promise.withResolvers();
+  states.a.hold=held.promise;
+  const count=calls.length;
+  const first=chat('a');
+  while(calls.length===count)await delay(2);
+  assert.equal(await select('least-busy'),'b');
+  configureGroup(f);
+  const waiting=chat('my-coder');
+  for(let i=0;i<100&&stats.report().active.filter(a=>a.route==='a').length<2;i++)await delay(2);
+  assert.equal(stats.report().active.filter(a=>a.route==='a').length,2);
+  configureGroup(f,{enabled:false});
+  held.resolve();
+  await first;
+  assert.equal((await waiting).status,403);
+});
+
+test('virtual models survive reopening SQLite and stale edits do not replace newer settings',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'router-virtual-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'router.sqlite');
+  const first=openStats(file);
+  configureGroup({stats:first},{description:'Code and review',strategy:'least-busy'});
+  const saved=first.virtuals.find('my-coder');
+  first.close();
+  const stats=openStats(file);
+  t.after(()=>stats.close());
+  assert.deepEqual(stats.virtuals.find('my-coder'),saved);
+  configureGroup({stats},{minContext:16000});
+  assert.throws(()=>configureGroup({stats},{version:saved.version}),/changed/);
+  assert.equal(stats.virtuals.find('my-coder').minContext,16000);
+});
+
+test('task alias ranks local servers by task, enforces capabilities and keeps text out of decisions',async t=>{
+  const {chat,list,stats,calls,states,keys}=await fixture(t);
+  for(const [route,coding,reasoning,first_ms] of [['a',1,0,500],['b',0,1,50]]){
+    stats.learning.record({started:Date.now(),route,model:route+'-model',status:'complete',coding,reasoning,first_ms,speed:30});
+  }
+  assert.ok((await list()).find(m=>m.id==='task').capabilities.vision);
+  for(const [text,task,id] of [['Write Python code','coding','a'],['What is Rome?','simple','b'],
+    ['Prove this theorem','reasoning','b'],['Translate to French','translation','a']]){
+    const messages=[{role:'user',content:text+' privateSample'}];
+    const response=await chat('task','owner',{messages});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('x-router-task'),task);
+    assert.equal(calls.at(-1).id,id);
+    assert.deepEqual(calls.at(-1).body.messages,messages);
+    assert.match(stats.learning.decisions()[0].reason,new RegExp(task));
+  }
+  assert.ok(!JSON.stringify(stats.learning.decisions()).includes('privateSample'));
+  const image={messages:[{role:'user',content:[{type:'image_url'}]}]};
+  assert.equal((await chat('task','owner',image)).headers.get('x-router-route'),'b');
+  const limited=keys('add','limited','a');
+  assert.equal((await chat('task',limited,image)).status,503);
+  states.b.offline=true;
+  assert.equal((await chat('task','owner',image)).status,503);
+  assert.equal((await chat('a')).headers.get('x-router-task'),null);
+});
+
+test('task group preferences survive edits and only rank eligible members',async t=>{
+  const f=await fixture(t);
+  const preferred={translation:'local/b',coding:'local/a',vision:'local/a'};
+  const {id}=configureGroup(f,{strategy:'task',preferred});
+  assert.deepEqual(f.stats.virtuals.find(id).preferred,preferred);
+  assert.throws(()=>configureGroup(f,{strategy:'task',preferred:{translation:'local/c'}}),/preferences/);
+  const ask=async content=>(await f.chat(id,'owner',{messages:[{role:'user',content}]})).headers.get('x-router-route');
+  assert.equal(await ask('Translate to Italian'),'b');
+  assert.equal(await ask('Debug this function'),'a');
+  assert.equal(await ask([{type:'image_url'}]),'b');
+  f.states.b.offline=true;
+  assert.equal(await ask('Translate to Italian'),'a');
+  assert.throws(()=>configureGroup(f,{id:'task'}),/distinct/);
 });

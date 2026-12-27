@@ -16,18 +16,27 @@ export function costStore(db){
     d.setUTCDate(1);
     return {day,month:d.getTime()};
   };
+  function withinBudget(client,cfg,grant,amount,day,month){
+    if(!amount)return true;
+    for(const [name,limits] of [[null,cfg],[client,grant]]){
+      for(const [start,limit] of [[day,limits.daily],[month,limits.monthly]]){
+        if(limit!=null && spent.get(start,name,name).total+amount>Math.round(limit*1e9))return false;
+      }
+    }
+    return true;
+  }
+  function allowed(client,target,cfg,grant,output){
+    const {day,month}=boundaries(Date.now());
+    return withinBudget(client,cfg,grant,cost(target,target.contextWindow,output),day,month);
+  }
   function reserve(client,target,cfg,grant,output){
     const now=Date.now(),{day,month}=boundaries(now);
     const amount=cost(target,target.contextWindow,output);
     db.exec('BEGIN IMMEDIATE');
     let id;
     try{
-      for(const [name,limits] of [[null,cfg],[client,grant]]){
-        for(const [start,limit] of [[day,limits.daily],[month,limits.monthly]]){
-          if(amount>0 && limit!=null && spent.get(start,name,name).total+amount>Math.round(limit*1e9))
-            throw new CloudError('Cloud budget cannot cover the maximum cost of this request.',402);
-        }
-      }
+      if(!withinBudget(client,cfg,grant,amount,day,month))
+        throw new CloudError('Cloud budget cannot cover the maximum cost of this request.',402);
       id=db.prepare("INSERT INTO cloud_spend(started,client,provider,model,amount,state) VALUES(?,?,?,?,?,'reserved')")
         .run(now,client,target.id,target.model,amount).lastInsertRowid;
       db.exec('COMMIT');
@@ -59,5 +68,5 @@ export function costStore(db){
     }
     return {today:total(day),month:total(month),days,recent,savings,models:by('provider,model'),clients:by('client')};
   }
-  return {reserve,report};
+  return {reserve,report,allowed};
 }

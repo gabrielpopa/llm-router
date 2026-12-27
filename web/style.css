@@ -165,3 +165,31 @@ nav{overflow-x:auto}
 .cloud-warning{color:var(--red);font-weight:550}
 .cloud-free{color:var(--green);font-weight:550}
 .cloud-line p{margin:4px 0}
+#vm-panel{padding:18px 22px}
+#vm-panel .row,#vm-dialog .row{flex-wrap:wrap}
+.vm-group{border-top:1px solid var(--line);padding:16px 0;overflow-wrap:anywhere}
+.vm-group>small{display:block;margin:6px 0 12px}
+#vm-dialog{width:min(600px,95vw);max-height:92dvh;overflow-wrap:anywhere}
+#vm-dialog h3{margin:18px 0 2px}
+#vm-dialog select{display:block;width:100%;margin-top:5px}
+#vm-dialog label{min-width:0}
+#vm-dialog button.primary{width:100%;margin-top:16px}
+.vm-member,.vm-add,.vm-options{display:flex;align-items:center;gap:8px}
+.vm-member{padding:7px 10px;background:#f5f7fb;border-radius:8px;margin:5px 0}
+.vm-member span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:13px}
+.vm-member small{text-align:right;max-width:45%}
+.vm-member[draggable]{cursor:grab}
+.vm-member button{padding:4px 10px}
+.vm-options{flex-wrap:wrap;gap:4px 20px}
+.vm-options label{margin:7px 0 0}
+.vm-add select{min-width:0;flex:1}
+.vm-add button{margin-top:5px}
+.vm-result{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+#vm-error{color:var(--red)}
+@media(max-width:550px){#vm-panel,#vm-dialog{padding:14px}#vm-dialog .sampling{grid-template-columns:1fr}}
+#vm-builtin,#vm-preferences,.vm-detected{padding:14px;background:#f3f5ff;border-radius:12px;margin:14px 0}
+#vm-builtin .row>div{flex:1;min-width:190px}
+#vm-preferences h3{margin:0}
+#vm-sample{display:block;width:100%;margin:6px 0;padding:10px;font:inherit;font-weight:400;border-radius:8px;border:1px solid var(--line);resize:vertical}
+.vm-detected{color:var(--blue);font-weight:600}
+#vm-dialog [hidden]{display:none}

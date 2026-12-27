@@ -49,6 +49,7 @@ await once(upstream,'listening');
 const baseUrl='http://127.0.0.1:'+upstream.address().port+'/v1';
 write('.env','ROUTER_API_KEY=client\nUP=private-test\n');
 write('.dashboard-code','demo-code');
+write('routing.json',JSON.stringify({members:['maya','ryzen'],coding:['maya'],fallback:true,concurrency:2,queue:2,waitMs:500}));
 const route={id:'maya',baseUrl,keyEnv:'UP',followLoaded:true,contextWindow:128000,maxTokens:32000};
 write('routes.json',JSON.stringify([route,{...route,id:'ryzen',baseUrl:'http://127.0.0.1:1/v1'}]));
 const dbPath=join(cwd,'router.sqlite');
@@ -138,6 +139,58 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   await page.setViewportSize({width:1350,height:940});
+  await page.getByRole('button',{name:'Virtual Models',exact:true}).click();
+  await page.click('#vm-task-test');
+  await page.locator('#vm-results').filter({hasText:'General'}).waitFor();
+  await page.fill('#vm-sample','Write a Python function for inventory');
+  await page.click('#vm-test button');
+  await page.locator('#vm-results').filter({hasText:'Coding'}).waitFor();
+  await page.locator('#vm-results').filter({hasText:'Selected · maya'}).waitFor();
+  await page.click('#vm-close');
+  await page.click('#vm-new');
+  const vm=page.locator('#vm-dialog');
+  await vm.locator('[name=id]').fill('my-coder');
+  await vm.locator('[name=description]').fill('Local and cloud tools');
+  for(const key of ['local/ryzen','local/maya','cloud/custom/deepseek-v4.1-flash-1214']){
+    await page.selectOption('#vm-choice',key);
+    await page.click('#vm-add');
+  }
+  await vm.locator('select[name=strategy]').selectOption('task');
+  await vm.getByLabel('Translation',{exact:false}).selectOption('cloud/custom/deepseek-v4.1-flash-1214');
+  await vm.getByRole('button',{name:/Move up maya/}).click();
+  assert.match(await vm.locator('.vm-member').first().innerText(),/maya/);
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await vm.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  const vmSave=async(code='demo-code')=>{
+    await vm.locator('[name=code]').fill(code);
+    await page.click('#vm-save');
+  };
+  await vmSave('wrong');
+  await page.locator('#vm-error').filter({hasText:'edit code'}).waitFor();
+  await vmSave();
+  await page.getByText('router/my-coder',{exact:true}).waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
+  await page.click('#vm-list button:text("Test routing")');
+  await page.fill('#vm-sample','Write a Python function');
+  await page.click('#vm-test button');
+  await page.locator('#vm-results').filter({hasText:'Selected · maya'}).waitFor();
+  await page.locator('#vm-results').filter({hasText:'Fallback · custom/'}).waitFor();
+  await page.fill('#vm-sample','Translate hello to Italian');
+  await page.click('#vm-test button');
+  await page.locator('#vm-results').filter({hasText:'Selected · custom/'}).waitFor();
+  await page.locator('#vm-results').filter({hasText:'Preferred member'}).waitFor();
+  await page.click('#vm-close');
+  await page.setViewportSize({width:1350,height:940});
+  await page.click('#vm-list button:text("Edit")');
+  await vm.locator('select[name=strategy]').selectOption('round-robin');
+  await vmSave();
+  await page.locator('#vm-list').filter({hasText:'Round robin'}).waitFor();
+  await page.click('#vm-list button:text("Duplicate")');
+  await vmSave();
+  const copy=page.locator('.vm-group').filter({hasText:'my-coder-copy'});
+  await copy.getByText('Delete').click();
+  await vmSave();
+  await copy.waitFor({state:'detached'});
   await page.getByText('Benchmarks',{exact:true}).click();
   await page.getByText(/Schedule off/).waitFor();
   await page.click('#bench-settings');
@@ -160,7 +213,7 @@ try{
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   await page.setViewportSize({width:1350,height:940});
   await page.getByText('Clients',{exact:true}).click();
-  await page.getByText('primary',{exact:true}).waitFor();
+  await page.getByRole('cell',{name:'primary',exact:true}).waitFor();
   const keys=page.locator('#key-dialog');
   const submit=async(code='demo-code')=>{
     await keys.locator('[name=code]').fill(code);
@@ -282,7 +335,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   assert.deepEqual(errors,[]);
-  console.log('Chrome passed: cloud providers, policies, costs, benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+  console.log('Chrome passed: virtual groups, simulation, cloud providers, policies, costs, benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
 } finally {
   await browser?.close();
   server.kill();

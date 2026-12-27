@@ -72,7 +72,7 @@ class Catalog {
 }
 
 export const policies=['local-first','quality-first','cheapest','cloud-only',...freeModes];
-const reserved=['auto','available','fast','coding','vision','reasoning','balanced','efficient','large-context','local-only','pool','catalog',...policies];
+const reserved=['task','auto','available','fast','coding','vision','reasoning','balanced','efficient','large-context','local-only','pool','catalog',...policies];
 const check=(ok,message,status)=>{if(!ok)throw new CloudError(message,status);};
 const amount=n=>Number.isFinite(n)&&n>=0&&n<=100000;
 const positive=n=>Number.isSafeInteger(n)&&n>0&&n<=10000000;

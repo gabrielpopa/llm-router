@@ -1,3 +1,4 @@
+import {virtualStore} from './virtual.mjs';
 import {costStore} from './costs.mjs';
 import { performanceStore } from './performance.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -126,5 +127,5 @@ export function openStats(file = 'router.sqlite') {
       recent: db.prepare('SELECT * FROM requests WHERE started >= ? ORDER BY started DESC LIMIT 50').all(since)
     };
   }
-  return { track, report, learning, costs:costStore(db), close: () => db.close() };
+  return { track, report, learning, virtuals:virtualStore(db), costs:costStore(db), close: () => db.close() };
 }

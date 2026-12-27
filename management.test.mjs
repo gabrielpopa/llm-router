@@ -307,3 +307,45 @@ test('auto requires opt-in and a measured benefit before switching the exact var
   assert.equal(calls[3].body.model,'glm');
   assert.match(store.decisions()[0].reason,/including load/);
 });
+
+test('custom library member honors automation and simulation never switches models',async t=>{
+  const stats=openStats(':memory:');
+  t.after(()=>stats.close());
+  const {url,configure,calls,request,state}=await fixture(t,'maya',{stats});
+  await configure({mode:'replace'});
+  const key='library/lan/catalog/glm/q2';
+  const save=autoload=>stats.virtuals.change({action:'save',id:'switcher',enabled:true,members:[key],
+    strategy:'priority',minContext:0,maxPrice:null,keys:['primary'],autoload,version:stats.virtuals.find('switcher')?.version??null},
+    [{name:'primary'}],new Set(),new Set([key]));
+  save(false);
+  assert.equal((await request('switcher')).status,503);
+  save(true);
+  const preview=await (await fetch(url+'/dashboard/virtual?simulate=switcher&client=primary',
+    {headers:{'X-Router-Dashboard':'1'}})).json();
+  assert.equal(preview.results[0].state,'Selected');
+  assert.match(preview.results[0].reason,/load required/);
+  assert.equal(calls.length,0);
+  assert.equal((await request('switcher')).status,200);
+  assert.equal(state.index,2);
+  assert.equal(calls.at(-1).body.model,'glm');
+});
+
+test('Pi selects a custom alias through the router and streams the concrete model', {skip:!process.env.TEST_PI},async t=>{
+  const stats=openStats(':memory:');
+  t.after(()=>stats.close());
+  const {dir,url,calls}=await fixture(t,'maya',{stats});
+  stats.virtuals.change({action:'save',id:'my-coder',enabled:true,members:['local/lan'],
+    strategy:'priority',minContext:0,maxPrice:null,keys:['primary'],version:null},
+    [{name:'primary'}],new Set(),new Set(['local/lan']));
+  mkdirSync(join(dir,'extensions'));
+  copyFileSync('router-models.ts',join(dir,'extensions/router-models.ts'));
+  writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{router:{
+    baseUrl:url+'/v1',apiKey:'owner',api:'openai-completions',models:[]
+  }}}));
+  const run=promisify(execFile)('pi',['--no-session','--no-tools','--provider','router','--model','my-coder','-p','hello'],
+    {cwd:dir,timeout:14000,env:{PATH:process.env.PATH,HOME:dir,PI_CODING_AGENT_DIR:dir,PI_OFFLINE:'1'}});
+  run.child.stdin.end();
+  assert.match((await run).stdout,/OK/);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].body.model,'deep');
+});

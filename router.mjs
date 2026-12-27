@@ -1,3 +1,4 @@
+import {assigned,advertise,localInventory,inventoryOptions,publicGroup,plan,requirements} from './virtual.mjs';
 import {Cloud,cloudModels,cloudChoices,policies} from './cloud.mjs';
 import {CloudError} from './costs.mjs';
 import {Benchmarks} from './benchmarks.mjs';
@@ -7,7 +8,7 @@ import { capabilities, serverProps } from './capabilities.mjs';
 import { settings, validateRoutes } from './config.mjs';
 export { validateRoutes };
 import http from 'node:http';
-import { identify, permits } from './keys.mjs';
+import { identify, permits, clients } from './keys.mjs';
 import { Scheduler, policy, rank, virtual, catalog, local, payload } from './routing.mjs';
 import { ModelManager, ManagementError, presetCatalog } from './management.mjs';
 import { forward } from './forward.mjs';
@@ -147,7 +148,8 @@ async function listModels(targets,client,p,manager) {
       entries.push(entry);
     }
   }
-  return entries.concat(catalog(rows,p,targets),catalogEntries(await inventory));
+  const groups=await inventory;
+  return {data:entries.concat(catalog(rows,p,targets),catalogEntries(groups)),rows,groups};
 }
 
 function buildTargets(routes, env, key, managed=false) {
@@ -188,15 +190,69 @@ export function createRouter(routes, env, file, options = {}) {
     if(file)refresh();
     return targets;
   });
+  const store=options.stats?.virtuals;
+  // The built-in task alias can only follow permitted local routing members.
+  function taskGroup(client,p){
+    if(!store||!p||targets.has('task')||store.find('task'))return;
+    const members=[...new Set(p.members)].filter(id=>targets.has(id)&&local(targets.get(id))).map(id=>'local/'+id);
+    if(!members.length)return;
+    return {id:'task',strategy:'task',builtin:true,enabled:true,fallback:true,members,
+      description:'Task-aware local routing',keys:[{name:client.name,hash:client.hash??'primary'}]};
+  }
+  function environment(client,access,local,p){
+    return {client,access,local,targets,scheduler,store,costs:options.stats.costs,
+      metrics:learning.metrics(),coding:p?.coding??[],exclude:learning.settings().exclude,fallback:p?.fallback!==false};
+  }
+  async function snapshot(routes,client){
+    const [rows,groups]=await Promise.all([inspect(routes,true),discover(manager,routes,client)]);
+    return localInventory(routes,rows,groups,manager);
+  }
+  async function virtualDashboard(input,query,sample){
+    if(!store)throw new CloudError('Virtual models require storage.',503);
+    if(file)refresh();
+    const admin={name:'primary'};
+    const local=await snapshot(new Map([...targets].filter(([,t])=>!t.external)),admin);
+    const users=[admin,...(options.clientFile?clients(options.clientFile):[])];
+    const cfg=cloud?.read()??{providers:[]};
+    const providers=cfg.providers.map(p=>cloud.describe(p));
+    const reserved=new Set([...targets.keys(),...providers.map(p=>p.id)]);
+    const inventory=inventoryOptions(local,{...cfg,providers});
+    if(input)return store.change(input,users,reserved,inventory);
+    const p=options.policy??policy(options.policyFile);
+    if(query.has('simulate')){
+      const client=users.find(u=>u.name===query.get('client'));
+      const id=query.get('simulate');
+      const group=store.find(id)??(client&&id==='task'&&taskGroup(client,p));
+      if(!group||!client)throw new CloudError('Unknown model or client.',404);
+      if(reserved.has(group.id))throw new CloudError('Name conflicts with a route or provider.');
+      const access=cloud?.access(client)??{targets:[]};
+      const env=environment(client,access,local,p);
+      const body={model:group.id,messages:[]};
+      if(sample)body.messages.push({role:'user',content:sample});
+      if(query.has('tools'))body.tools=[{}];
+      if(query.has('vision'))body.messages=[{content:[{type:'image_url'}]}];
+      if(query.has('reasoning'))body.reasoning_effort='medium';
+      if(query.has('output')){
+        const n=Number(query.get('output'));
+        if(!Number.isSafeInteger(n)||n<1)throw new CloudError('Enter a positive output limit.');
+        body.max_tokens=n;
+      }
+      const {task,choices,eligible,rejected}=plan(group,env,body);
+      return {task,results:eligible.map(({key,reason},i)=>({key,reason,state:!i?'Selected':i<choices.length?'Fallback':'Fallback disabled'}))
+        .concat(rejected.map(r=>({...r,state:'Skipped'}))),retryCloud:!!cfg.retryCloud};
+    }
+    return {task:!reserved.has('task')&&!!taskGroup(admin,p),users:users.map(u=>u.name),members:[...inventory.values()],
+      groups:store.all().map(g=>({...publicGroup(g,users),conflict:reserved.has(g.id)}))};
+  }
   const server = http.createServer(async (req, res) => {
     const resource = req.url.split('?')[0];
-    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/cloud.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
+    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/cloud.js', '/virtual.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
       try {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
           vpnSubnet:env.ROUTER_DASHBOARD_VPN_SUBNET,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
-          file,benchmarks,cloud,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
+          file,benchmarks,cloud,virtualDashboard,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
           return targets.get(id);
         },health:id=>{
@@ -235,7 +291,7 @@ export function createRouter(routes, env, file, options = {}) {
         try{await cloud.refresh();access=cloud.access(client);}
         catch{access={targets:[],automatic:false};}
       }
-      const data=await localList;
+      const {data,rows,groups}=await localList;
       const extras=cloudModels(access,data).filter(m=>!targets.has(m.id));
       if(access.automatic){
         const alias=extras.find(m=>m.id===access.grant.mode);
@@ -246,6 +302,13 @@ export function createRouter(routes, env, file, options = {}) {
         }else if(!alias && index>=0 && ['free','cloud-only'].includes(access.grant.mode)){
           data.splice(index,1);
         }
+      }
+      const custom=store?.all().filter(g=>assigned(g,client)&&!targets.has(g.id)&&!access.cfg?.providers.some(p=>p.id===g.id));
+      const builtin=taskGroup(client,p);
+      if(builtin&&!access.cfg?.providers.some(provider=>provider.id==='task'))custom.push(builtin);
+      if(custom?.length){
+        const env=environment(client,access,localInventory(allowed,rows,groups,manager),p);
+        extras.push(...custom.map(g=>advertise(g,env)).filter(Boolean));
       }
       return json(res,200,{object:'list',data:data.concat(extras)});
     }
@@ -270,16 +333,18 @@ export function createRouter(routes, env, file, options = {}) {
     if (typeof body?.model !== 'string') return fail(res, 400, 'Missing model');
     const alias=body.model.split('/',1)[0];
     const direct=targets.get(alias);
+    const custom=!direct && (store?.find(body.model)??(body.model==='task'?taskGroup(client,p):undefined));
+    if(custom && (!assigned(custom,client)||access.cfg?.providers.some(p=>p.id===custom.id)))return fail(res,404,'Unknown model');
     const installed=alias==='catalog' && !direct && body.model.startsWith('catalog/');
     if(installed && path!=='/v1/chat/completions')return fail(res,400,'Catalog models require Chat Completions');
     if(access.targets.some(t=>t.publicId===body.model) ||
-        (access.automatic && !direct && (body.model==='auto'||policies.includes(body.model)))){
+        (access.automatic && !direct && (body.model==='auto'||policies.includes(body.model)||custom?.members.some(k=>k.startsWith('cloud/'))))){
       try{await cloud.refresh();access=cloud.access(client);}
       catch{return fail(res,503,'Cloud configuration unavailable');}
     }
     const explicit=access.targets.find(t=>t.publicId===body.model);
     const mode=!direct && access.automatic && (body.model==='auto'?access.grant.mode:policies.includes(body.model)&&body.model);
-    const smart=!direct && (mode || virtual(body.model,p));
+    const smart=!direct && (custom || mode || virtual(body.model,p));
     if(explicit && path!=='/v1/chat/completions')return fail(res,400,'Cloud providers require Chat Completions');
     if (!explicit && !installed && !smart && (!direct || (!direct.followLoaded && body.model!==alias))) return fail(res,404,'Unknown model');
     if (smart && path!=='/v1/chat/completions') return fail(res,400,'Virtual models require Chat Completions');
@@ -294,7 +359,14 @@ export function createRouter(routes, env, file, options = {}) {
     benchmarks?.interrupt();
     const tracking=options.stats?.track(direct || {id:alias},res,client.name,preset||installed?body.model:alias);
     let choices;
-    if(explicit){
+    if(custom){
+      try{
+        const ids=new Set(custom.members.filter(k=>!k.startsWith('cloud/')).map(k=>k.split('/')[1]));
+        const local=await snapshot(new Map([...allowed].filter(([id])=>ids.has(id))),client);
+        choices=plan(custom,environment(client,access,local,p),body,true).choices;
+        if(!choices.length)return fail(res,503,'No eligible virtual model member');
+      }catch{return fail(res,503,'Virtual model configuration unavailable');}
+    }else if(explicit){
       choices=[{id:explicit.id,model:explicit.model,cloud:explicit}];
     }else if(installed){
       const groups=await discover(manager,allowed,client,body.model);
@@ -346,6 +418,19 @@ export function createRouter(routes, env, file, options = {}) {
       }
       try {
         if (res.destroyed) return;
+        if(custom){
+          if(file)refresh();
+          const current=identify(req.headers.authorization,key,options.clientFile);
+          if(!current||!assigned(custom,current)||(!custom.builtin&&store.find(custom.id)?.version!==custom.version))
+            return fail(res,403,'Virtual model or key changed');
+          if(!row.cloud && (target!==targets.get(row.id)||!permits(current,target,row.model)))
+            return fail(res,403,'Member access changed');
+          if(learning.settings().exclude.includes(row.id+'/'+row.model)){
+            if(retry)continue;
+            return fail(res,409,'Routing preference changed');
+          }
+        }
+        if(custom?.strategy==='task')res.setHeader('x-router-task',row.task);
         if (tracking) tracking.item.queued=false;
         if(row.cloud){
           const current=identify(req.headers.authorization,key,options.clientFile);
@@ -382,9 +467,10 @@ export function createRouter(routes, env, file, options = {}) {
           if(res.destroyed)return false;
           if(file)refresh();
           const current=identify(req.headers.authorization,key,options.clientFile);
-          return targets.get(target.id)===target && current && permits(current,target,row.model);
+          return targets.get(target.id)===target && current && permits(current,target,row.model) &&
+            (!custom || (assigned(custom,current)&&store.find(custom.id)?.version===custom.version));
         };
-        if(smart && row.entry && (!learning.settings().cold || learning.settings().exclude.includes(row.id+'/'+row.model))){
+        if(smart && !custom && row.entry && (!learning.settings().cold || learning.settings().exclude.includes(row.id+'/'+row.model))){
           if(retry)continue;
           return fail(res,409,'Routing preference changed. Please retry.');
         }
@@ -396,6 +482,10 @@ export function createRouter(routes, env, file, options = {}) {
           const props=await serverProps(target,row.model);
           Object.assign(row,capabilities(target,{id:row.model,context_length:active.context},props));
           if(!currentRequest())return fail(res,409,'Route or permissions changed. Refresh and retry.');
+          if(custom && requirements(custom,{...row,context:row.context??target.contextWindow},body)){
+            if(retry)continue;
+            return fail(res,409,'Loaded model no longer meets group requirements');
+          }
         } else if (preset) {
           if (file) refresh();
           if (targets.get(target.id)!==target) return fail(res,409,'Preset changed. Refresh and retry.');
@@ -432,6 +522,7 @@ export function createRouter(routes, env, file, options = {}) {
         return fail(res,outcome.status,outcome.message || 'Upstream unavailable');
       } catch (error) {
         if (!res.destroyed && error instanceof CloudError)return fail(res,error.status,error.message);
+        if(custom && retry && error instanceof ManagementError && !res.headersSent)continue;
         if (!res.destroyed && error instanceof ManagementError) return fail(res,error.status,error.message);
         if (!res.destroyed) return fail(res,502,'Unable to forward request');
       } finally { release(); }

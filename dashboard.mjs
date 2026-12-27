@@ -21,8 +21,8 @@ function authorized(value) {
   } catch { return false; }
 }
 
-const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']],['/cloud.js',['cloud.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
-export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
+const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']],['/cloud.js',['cloud.js','text/javascript']],['/virtual.js',['virtual.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
+export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,virtualDashboard,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
   const send = (code,body) => {
     res.writeHead(code,{'content-type':'application/json'});
     res.end(JSON.stringify(body));
@@ -59,6 +59,40 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,
   if (req.headers['x-router-dashboard'] !== '1') return send(403,{error:'Dashboard only'});
   if (req.method==='GET' && url.pathname==='/dashboard/stats') {
     return send(200,stats.report(url.searchParams.get('range') || '24h'));
+  }
+  // The read-only simulator takes sample text in a POST body, never in the URL.
+  if(url.pathname==='/dashboard/virtual/preview' && req.method==='POST'){
+    if(!url.searchParams.has('simulate'))return send(400,{error:'Choose a model.'});
+    req.setEncoding('utf8');
+    let raw='';
+    for await(const chunk of req){
+      raw+=chunk;
+      if(raw.length>65536)return send(413,{error:'Sample too large'});
+    }
+    const {sample}=JSON.parse(raw);
+    if(typeof sample!=='string'||sample.length>8192)return send(400,{error:'Use up to 8192 characters.'});
+    try{return send(200,await virtualDashboard(null,url.searchParams,sample));}
+    catch(e){
+      if(e instanceof CloudError)return send(e.status,{error:e.message});
+      throw e;
+    }
+  }
+  if(url.pathname==='/dashboard/virtual' && ['GET','POST'].includes(req.method)){
+    let input;
+    if(req.method==='POST'){
+      if(!authorized(req.headers['x-edit-code']))return send(403,{error:'Run ~/router/routes unlock for a fresh edit code.'});
+      let raw='';
+      for await(const chunk of req){
+        raw+=chunk;
+        if(raw.length>32768)return send(413,{error:'Form too large'});
+      }
+      input=JSON.parse(raw);
+    }
+    try{return send(200,await virtualDashboard(input,url.searchParams));}
+    catch(e){
+      if(e instanceof CloudError)return send(e.status,{error:e.message});
+      throw e;
+    }
   }
   const provider=url.pathname==='/dashboard/cloud';
   if(provider && !cloud)return send(503,{error:'Cloud configuration unavailable.'});

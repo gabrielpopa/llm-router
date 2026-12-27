@@ -18,7 +18,7 @@ async function api(path,body,code){
   const opts={headers,signal:AbortSignal.timeout(path==='library'?510000:12000)};
   if(body){
     headers['Content-Type']='application/json';
-    headers['X-Edit-Code']=code;
+    if(code!==undefined)headers['X-Edit-Code']=code;
     opts.method='POST';
     opts.body=JSON.stringify(body);
   }
@@ -165,7 +165,7 @@ async function health(){
   }catch{$('alert').textContent='Server checks failed. Retrying shortly.';}
   finally{pendingHealth=false;}
 }
-function refresh(){refreshStats();health();if(tab===3)loadKeys();if(tab===4)refreshBenchmarks();if(tab>=5)refreshCloud();}
+function refresh(){refreshStats();health();if(tab===3)loadKeys();if(tab===4)refreshBenchmarks();if(tab===8)refreshVirtual();else if(tab>=5)refreshCloud();}
 $('refresh').onclick=refresh;
 $('measure').onchange=chart;
 $('ranges').onclick=e=>{
@@ -173,7 +173,7 @@ $('ranges').onclick=e=>{
   pick($('ranges'),e.target);range=e.target.textContent;refreshStats();
 };
 const nav=document.querySelector('nav');
-[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;$('bench-panel').hidden=i!==4;$('table').hidden=i>=4;$('cloud-panel').hidden=i<5;if(i>=5)refreshCloud();
+[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;$('bench-panel').hidden=i!==4;$('table').hidden=i>=4;$('cloud-panel').hidden=i<5||i===8;$('vm-panel').hidden=i!==8;if(i===8)refreshVirtual();else if(i>=5)refreshCloud();
   if(i===4)refreshBenchmarks();if(i===3)loadKeys();if(stats) renderTable();});
 
 const form=$('form'), f=form.elements;

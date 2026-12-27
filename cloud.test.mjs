@@ -379,3 +379,59 @@ test('free OpenRouter requests enforce zero price caps and exclude extra fees',a
   settle(null,true);
   assert.throws(()=>cloud.reserve(client,access,openrouter,{plugins:[{id:'web'}]}),/add-ons/);
 });
+
+test('custom groups enforce automatic access, paid opt-in, both price caps and budgets',async t=>{
+  const {grant,save,stats,chat,list,state}=await freeFixture(t);
+  const store=stats.virtuals;
+  const members=['cloud/test/org/chat','cloud/test/large','local/lan'];
+  function group(options={}){
+    store.change({action:'save',version:store.find('combo')?.version??null,id:'combo',strategy:'priority',
+      minContext:0,maxPrice:null,enabled:true,keys:['primary'],members,...options},[{name:'primary'}],new Set(),new Set(members));
+  }
+  group();
+  assert.ok((await list()).includes('combo'));
+  assert.equal(await chat('combo'),200);
+  assert.equal(state.cloud.at(-1).model,'large');
+  group({paid:true,maxPrice:1});
+  await chat('combo');
+  assert.equal(state.cloud.at(-1).model,'large');
+  group({paid:true,maxPrice:2});
+  await chat('combo');
+  assert.equal(state.cloud.at(-1).model,'org/chat');
+  group({paid:true,strategy:'cheapest'});
+  await chat('combo');
+  assert.equal(state.cloud.at(-1).model,'large');
+  group({paid:true});
+  save({daily:0});
+  await chat('combo');
+  assert.equal(state.cloud.at(-1).model,'large');
+  grant('primary','direct',{models:['test/org/chat','test/large']});
+  await chat('combo');
+  assert.equal(state.local.length,1);
+});
+
+test('task stays local even with cloud-first access and task preferences cannot bypass paid limits',async t=>{
+  const {stats,state,chat,grant}=await freeFixture(t);
+  grant('primary','cloud-only',{models:['test/org/chat','test/large']});
+  const members=['local/lan','cloud/test/org/chat','cloud/test/large'];
+  const store=stats.virtuals;
+  function save(paid,maxPrice){
+    store.change({action:'save',version:store.find('helper')?.version??null,id:'helper',strategy:'task',
+      preferred:{coding:'cloud/test/org/chat',translation:'cloud/test/large'},minContext:0,maxPrice,enabled:true,
+      keys:['primary'],members,paid},[{name:'primary'}],new Set(),new Set(members));
+  }
+  const ask=(model,content)=>chat(model,'master',{messages:[{role:'user',content}]});
+  assert.equal(await ask('task','Write a function'),200);
+  assert.equal(state.cloud.length,0);
+  save(false,null);
+  assert.equal(await ask('helper','Write a function'),200);
+  assert.equal(state.cloud.length,0);
+  assert.equal(await ask('helper','Translate into French'),200);
+  assert.equal(state.cloud.at(-1).model,'large');
+  save(true,1);
+  assert.equal(await ask('helper','Write a function'),200);
+  assert.equal(state.cloud.length,1);
+  save(true,2);
+  assert.equal(await ask('helper','Write a function'),200);
+  assert.equal(state.cloud.at(-1).model,'org/chat');
+});

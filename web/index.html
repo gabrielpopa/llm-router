@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Router · Overview</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script><script defer src="/cloud.js"></script></head>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script><script defer src="/cloud.js"></script><script defer src="/virtual.js"></script></head>
 <body>
 <header><div class="wrap row">
 <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#414bd9"/><path d="M8 18h5c6 0 4-9 10-9h4M13 18c6 0 4 9 10 9h4" stroke="white" stroke-width="2.5"/><g fill="white"><circle cx="9" cy="18" r="3"/><circle cx="26" cy="9" r="3"/><circle cx="26" cy="27" r="3"/></g></svg>Model Router</div>
@@ -24,7 +24,14 @@
 <div id="servers"><p>Checking servers…</p></div></section>
 </div>
 <section class="panel bottom">
-<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button><button>Benchmarks</button><button>Providers</button><button>Costs</button><button>Policies</button></nav>
+<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button><button>Benchmarks</button><button>Providers</button><button>Costs</button><button>Policies</button><button>Virtual Models</button></nav>
+<section id="vm-panel" hidden>
+<div class="row"><h2>Virtual Models</h2><button id="vm-new" class="primary" disabled>＋ Create model</button></div>
+<div id="vm-builtin" hidden><div class="row"><div><h3>router/task</h3>
+<small>Detect the task locally and choose an eligible local server. Create a task-aware group to set preferences or include cloud models.</small></div>
+<button type="button" id="vm-task-test">Test task routing</button></div></div>
+<p id="vm-status" role="status"></p><div id="vm-list"></div>
+</section>
 <section id="cloud-panel" hidden>
 <div class="row"><h2 id="cloud-title"></h2><div class="row" id="cloud-controls"></div></div>
 <p role="status" id="cloud-status"></p>
@@ -116,4 +123,55 @@
 <p role="alert" id="cloud-error"></p>
 <button class="primary" id="cloud-submit">Save</button>
 </form></dialog>
+<dialog id="vm-dialog" aria-labelledby="vm-title">
+<div class="row"><h2 id="vm-title"></h2><button type="button" id="vm-close" aria-label="Close virtual model">✕</button></div>
+<form id="vm-form" autocomplete="off">
+<div id="vm-editor">
+<div class="sampling">
+<label>Model ID<input name="id" required maxlength="63" pattern="[a-z][a-z0-9_\-]*" placeholder="my-coder"></label>
+<label>Strategy<select name="strategy"></select></label>
+</div>
+<label>Description<input name="description" maxlength="240" placeholder="Optional"></label>
+<h3>Members</h3>
+<small>Drag to reorder or use the arrows. Follow a route to track swaps, pin an exact model, or select a library entry to allow loading.</small>
+<div id="vm-members"></div>
+<div class="vm-add"><select id="vm-choice" aria-label="Choose member"></select><button type="button" id="vm-add">Add member</button></div>
+<div id="vm-preferences" hidden>
+<h3>Preferred member by task</h3>
+<small>Automatic uses benchmarks, capabilities and response times. A preferred member takes priority when eligible.</small>
+<div id="vm-preference-list" class="sampling"></div>
+</div>
+<h3>Routing rules</h3>
+<div class="sampling">
+<label class="check">Enabled<input type="checkbox" name="enabled" checked></label>
+<label class="check">Allow fallback<input type="checkbox" name="fallback" checked></label>
+<label class="check">Allow paid cloud<input type="checkbox" name="paid"></label>
+<label class="check">Load library models<input type="checkbox" name="autoload"></label>
+<label>Minimum context<input type="number" min="0" max="10000000" name="minContext" value="0" required></label>
+<label>Max USD / 1M tokens<input type="number" min="0" max="100000" step="any" name="maxPrice" placeholder="No limit"></label>
+</div>
+<small>The price limit applies separately to input and output. Server automation and cloud retry settings still apply.</small>
+<h3>Required capabilities</h3><div id="vm-require" class="vm-options"></div>
+<h3>API keys</h3>
+<small>Each key also needs permission to use the member. Cloud members require automatic access under Policies. Requests can include your full conversation.</small>
+<div id="vm-keys" class="vm-options"></div>
+</div>
+<p id="vm-confirm"></p>
+<label>Edit code<input name="code" type="password" required autocomplete="off"></label>
+<small>Run <code>~/router/routes unlock</code> on the router host.</small>
+<button class="primary" id="vm-save">Save model</button>
+</form>
+<form id="vm-test" hidden>
+<p>Preview a chat request without running inference, loading models or reserving funds.</p>
+<label id="vm-sample-label" hidden>Sample user message
+<textarea id="vm-sample" maxlength="8192" rows="3" placeholder="Write a Python function to sort a list"></textarea>
+<small>Analyzed on this router. Use sample text only. The dashboard connection may use plain HTTP.</small></label>
+<div class="sampling"><label>API key<select name="client"></select></label>
+<label>Max output tokens<input type="number" name="output" min="1" placeholder="Model default"></label></div>
+<div id="vm-needs" class="vm-options"></div>
+<button class="primary">Run simulation</button>
+<div id="vm-results" role="status"></div>
+</form>
+<p id="vm-error" role="alert"></p>
+</dialog>
 </body></html>
