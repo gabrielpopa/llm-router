@@ -39,7 +39,7 @@ const upstream=http.createServer(async(req,res)=>{
     ...Array.from({length:300},(_,i)=>({id:'other/model-'+i})),
     {id:'org/qwen-35b',name:'Qwen Flash',pricing:{prompt:'0.00000012',completion:'0.0000008'},
       context_length:131072,top_provider:{max_completion_tokens:8192}},
-    {id:model,context_length:262144}
+    {id:model,context_length:262144,pricing:{prompt:'0',completion:'0'}}
   ]});
   if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'deepseek-v4.1-flash-1214',context_length:262144,capabilities:{vision:true,reasoning:true,tools:true}}]}));
   res.writeHead(404).end();
@@ -93,7 +93,11 @@ try{
   await search.waitFor();
   assert.equal(await choices.count(),302);
   await cloud.getByLabel('Sort models').selectOption('input');
-  assert.match(await choices.first().innerText(),/Qwen Flash/);
+  assert.match(await choices.first().innerText(),/Free/);
+  assert.match(await choices.nth(1).innerText(),/Qwen Flash/);
+  await cloud.getByLabel('Free only').check();
+  assert.equal(await choices.count(),1);
+  await cloud.getByLabel('Free only').uncheck();
   await search.fill('no-such-model');
   await cloud.getByText(/No matches/).waitFor();
   await search.fill('FLASH qWe 35');
@@ -115,17 +119,20 @@ try{
     await cloud.locator('[name='+name+']').fill(value);
   await saveCloud();
   await page.getByText('custom/deepseek-v4.1-flash-1214',{exact:true}).waitFor();
+  await page.getByText(/Verified free/).waitFor();
   await page.getByText('Cloud settings',{exact:true}).click();
+  await cloud.locator('[name=retryCloud]').check();
   await cloud.locator('[name=enabled]').check();
   await cloud.locator('[name=monthly]').fill('2');
   await saveCloud();
   await page.locator('#cloud-status').filter({hasText:'Cloud enabled'}).waitFor();
   await page.getByText('Policies',{exact:true}).click();
   await page.locator('#cloud-panel').getByText('Configure',{exact:true}).click();
-  await cloud.locator('[name=mode]').selectOption('direct');
+  await cloud.locator('[name=mode]').selectOption('free-first');
+  await cloud.locator('[name=confirm]').check();
   await cloud.locator('[name=models]').check();
   await saveCloud();
-  await page.getByText(/primary · Explicit cloud models only/).waitFor();
+  await page.getByText(/primary · Free cloud first/).waitFor();
   await page.getByText('Costs',{exact:true}).click();
   await page.getByText('Recent charges',{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:844});

@@ -28,12 +28,17 @@ async function fixture(t){
   const state={cloud:[],local:[],offline:false,status:200};
   const baseUrl=await listen(t,http.createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer private-cloud');
-    if(req.url==='/v1/models')return res.end(JSON.stringify({data:state.catalog??[{id:'org/chat',context_length:1000}]}));
+    if(req.url==='/v1/models'){
+      state.checks=(state.checks??0)+1;
+      if(state.catalogError)return res.writeHead(503).end();
+      return res.end(JSON.stringify({data:state.catalog??[{id:'org/chat',context_length:1000}]}));
+    }
     assert.equal(req.url,'/v1/chat/completions');
     let raw='';
     for await(const chunk of req)raw+=chunk;
     const body=JSON.parse(raw);
     state.cloud.push(body);
+    if(state.reject?.[body.model])return res.writeHead(state.reject[body.model],{'retry-after':'90'}).end('private-cloud');
     if(state.rejected)return res.writeHead(401).end('private-cloud');
     if(state.hold){state.entered.resolve();await state.hold.promise;}
     const usage=state.missing?undefined:{prompt_tokens:120,completion_tokens:20};
@@ -126,8 +131,9 @@ test('discovery and explicit permissions avoid exposing credentials or enabling 
 });
 
 test('free models accept explicit zeros and still track usage after a budget is exhausted',async t=>{
-  const {change,save,grant,chat,cloud}=await fixture(t);
+  const {change,save,grant,chat,cloud,state}=await fixture(t);
   const model='google/gemma-4-26b-a4b-it:free',id='test/'+model;
+  state.catalog=[{id:'org/chat'},{id:model,pricing:{prompt:'0',completion:'0'}}];
   const config={action:'model',id:'test',model,contextWindow:262144,maxTokens:32768,quality:50,input:0,output:0};
   for(const bad of [null,undefined,'',-1,NaN])assert.throws(()=>change({...config,input:bad}));
   change(config);
@@ -147,6 +153,106 @@ test('free models accept explicit zeros and still track usage after a budget is 
   assert.equal(row.usd,0);
   assert.equal(row.input,120);
   assert.equal(row.output,20);
+});
+
+async function freeFixture(t,retryCloud=false){
+  const f=await fixture(t);
+  const {state,change,save,grant}=f;
+  state.catalog=[{id:'org/chat'},...['small','large'].map(id=>({id,pricing:{prompt:'0',completion:'0'}}))];
+  for(const [model,quality] of [['small',50],['large',90]])
+    change({action:'model',id:'test',model,quality,input:0,output:0,tools:true,contextWindow:8192,maxTokens:1024});
+  save({retryCloud});
+  grant('primary','free',{models:['test/org/chat','test/small','test/large']});
+  return f;
+}
+
+test('free aliases require grants, use quality ordering and never send to paid models',async t=>{
+  const {state,grant,list,chat}=await freeFixture(t);
+  const ids=await list();
+  for(const alias of ['free','free-first','local-then-free'])assert.ok(ids.includes(alias));
+  assert.equal(await chat('free','child'),404);
+  assert.equal(await chat('auto','master',{models:['org/chat'],route:'fallback'}),200);
+  assert.equal(state.cloud[0].model,'large');
+  assert.equal(state.cloud[0].models,undefined);
+  assert.equal(await chat('free-first'),200);
+  assert.equal(await chat('local-then-free'),200);
+  assert.equal(state.local.length,1);
+  state.offline=true;
+  assert.equal(await chat('local-then-free'),200);
+  assert.equal(await chat('free','master',{max_tokens:1025}),503);
+  assert.deepEqual(state.cloud.map(r=>r.model),['large','large','large']);
+  grant('primary','direct',{models:['test/large']});
+  assert.ok(!(await list()).includes('free'));
+  assert.equal(await chat('free'),404);
+  grant('primary','local-first');
+  assert.ok(!(await list()).includes('free'));
+  assert.equal(await chat('free'),503);
+});
+
+test('429 cools down one model, respects Retry-After and does not retry explicit requests',async t=>{
+  const {state,chat,url}=await freeFixture(t,true);
+  state.reject={large:429,small:429};
+  assert.equal(await chat('test/large'),429);
+  assert.equal(await chat('test/large'),429);
+  assert.equal(state.cloud.length,1);
+  const report=await (await fetch(new URL('/dashboard/cloud',url),{headers:{'X-Router-Dashboard':'1'}})).json();
+  const health=report.providers[0].models.find(m=>m.model==='large').health;
+  assert.equal(health.last,429);
+  assert.equal(health.until-health.at,90000);
+  assert.ok(!JSON.stringify(report).includes('private-cloud'));
+  assert.equal(await chat('free-first'),200);
+  assert.equal(state.local.length,1);
+  assert.equal(await chat('free'),503);
+  assert.deepEqual(state.cloud.map(m=>m.model),['large','small']);
+});
+
+test('automatic cloud retry is opt-in and does not replay ambiguous failures',async t=>{
+  const {state,save,chat}=await freeFixture(t);
+  state.reject={large:429,small:503};
+  assert.equal(await chat('free-first'),429);
+  assert.equal(state.cloud.length,1);
+  save({retryCloud:true});
+  assert.equal(await chat('free-first'),503);
+  assert.equal(state.local.length,0);
+  assert.equal(await chat('free-first'),200);
+  assert.equal(state.local.length,1);
+});
+
+test('safe rejection tries the next free model and settles each attempt',async t=>{
+  const {state,chat,cloud}=await freeFixture(t,true);
+  state.reject={large:429};
+  assert.equal(await chat('free'),200);
+  assert.deepEqual(state.cloud.map(m=>m.model),['large','small']);
+  assert.deepEqual(cloud.report().costs.recent.map(r=>r.state).sort(),['metered','rejected']);
+});
+
+test('catalog refresh applies paid rate changes, blocks unverified free prices and rechecks queued reservations',async t=>{
+  const {cloud,state,change}=await freeFixture(t);
+  const client={name:'primary'};
+  const refresh=()=>change({action:'discover',id:'test'});
+  await refresh();
+  const initial=cloud.access(client);
+  const large=initial.targets.find(m=>m.model==='large');
+  assert.ok(large.health.verifiedFree);
+  state.catalog=[{id:'org/chat',pricing:{prompt:0.000002,completion:0.000003}},
+    {id:'large',pricing:{prompt:'0.000001',completion:'0'}}];
+  await refresh();
+  const updated=cloud.access(client);
+  const paid=updated.targets.find(m=>m.model==='org/chat');
+  assert.equal(paid.input,2);
+  assert.equal(paid.output,3);
+  assert.deepEqual(paid.health.changed,{input:2,output:3});
+  assert.throws(()=>cloud.reserve(client,initial,large,{}),/Price increased/);
+  assert.ok(updated.targets.find(m=>m.model==='small').health.blocked);
+  state.catalog=[{id:'large'}];
+  await refresh();
+  assert.throws(()=>cloud.reserve(client,initial,large,{}),/unverified/);
+  state.catalog=[{id:'large',pricing:{prompt:'0',completion:'0'}}];
+  await refresh();
+  assert.ok(!cloud.access(client).targets.find(m=>m.model==='large').health.blocked);
+  state.catalogError=true;
+  await assert.rejects(refresh,/HTTP 503/);
+  assert.throws(()=>cloud.reserve(client,initial,large,{}),/unverified/);
 });
 
 test('local-first fallback is opt-in and does not change local-only, manual routes or other clients',async t=>{
@@ -239,4 +345,37 @@ test('upstream key errors are redacted and rejected requests release their reser
   assert.ok(!(await r.text()).includes('private-cloud'));
   assert.equal(cloud.report().costs.month,0);
   assert.equal(cloud.report().costs.recent[0].state,'rejected');
+});
+
+test('catalog checks are shared and cooldowns expire without an inference probe',async t=>{
+  const {cloud,state}=await freeFixture(t);
+  await cloud.refresh();
+  const checks=state.checks;
+  await Promise.all([cloud.refresh(),cloud.refresh()]);
+  assert.equal(state.checks,checks);
+  const target=cloud.access({name:'primary'}).targets.find(m=>m.model==='large');
+  cloud.observe(target,429,'90');
+  assert.equal(cloud.access({name:'primary'}).targets.find(m=>m.model==='large').health.blocked,'Cooling down');
+  const now=Date.now();
+  t.mock.method(Date,'now',()=>now+91000);
+  assert.ok(!cloud.access({name:'primary'}).targets.find(m=>m.model==='large').health.blocked);
+  t.mock.method(Date,'now',()=>now+16*60000);
+  await Promise.all([cloud.refresh(),cloud.refresh()]);
+  assert.equal(state.checks,checks+1);
+  assert.equal(state.cloud.length,0);
+});
+
+test('free OpenRouter requests enforce zero price caps and exclude extra fees',async t=>{
+  const {cloud,state,change}=await freeFixture(t);
+  state.catalog[1].pricing.request='0.001';
+  await change({action:'discover',id:'test'});
+  const client={name:'primary'};
+  const access=cloud.access(client);
+  const target=access.targets.find(m=>m.model==='large');
+  assert.ok(access.targets.find(m=>m.model==='small').health.blocked);
+  const openrouter={...target,kind:'openrouter'};
+  const {payload,settle}=cloud.reserve(client,access,openrouter,{provider:{max_price:{prompt:42}}});
+  assert.deepEqual(payload.provider.max_price,{prompt:0,completion:0,request:0,image:0});
+  settle(null,true);
+  assert.throws(()=>cloud.reserve(client,access,openrouter,{plugins:[{id:'web'}]}),/add-ons/);
 });

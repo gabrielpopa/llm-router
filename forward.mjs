@@ -25,7 +25,7 @@ export function forward(target,path,body,res,tracking,retry) {
     upstream.setTimeout(300000,()=>upstream.destroy(new Error('Deadline')));
     upstream.on('error',error=>{
       if(received) return;
-      done({status:error.message==='Deadline'?504:502, retry:retry && !connected});
+      done({status:error.message==='Deadline'?504:502, notSent:!connected,retry:retry && !connected});
     });
     upstream.on('response',reply=>{
       received=true;
@@ -37,7 +37,8 @@ export function forward(target,path,body,res,tracking,retry) {
       // A provider error may echo a credential or include account information.
       if(target.publicId && reply.statusCode>=400){
         reply.destroy();
-        return done({status:reply.statusCode,message:'Cloud provider rejected the request'});
+        return done({status:reply.statusCode,retryAfter:reply.headers['retry-after'],
+          retry:retry && [404,429].includes(reply.statusCode),message:'Cloud provider rejected the request'});
       }
       if(retry && [429,502,503,504].includes(reply.statusCode)) {
         reply.destroy();

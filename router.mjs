@@ -230,7 +230,12 @@ export function createRouter(routes, env, file, options = {}) {
       return json(res, 200, { service: 'llm-router', uptime: Math.floor(process.uptime()), routes: await inspect(targets) });
     }
     if (req.method === 'GET' && path === '/v1/models') {
-      const data=await listModels(allowed,client,p,manager);
+      const localList=listModels(allowed,client,p,manager);
+      if(access.targets.length){
+        try{await cloud.refresh();access=cloud.access(client);}
+        catch{access={targets:[],automatic:false};}
+      }
+      const data=await localList;
       const extras=cloudModels(access,data).filter(m=>!targets.has(m.id));
       if(access.automatic){
         const alias=extras.find(m=>m.id===access.grant.mode);
@@ -238,6 +243,8 @@ export function createRouter(routes, env, file, options = {}) {
         if(alias && !targets.has('auto')){
           const auto={...alias,id:'auto'};
           if(index>=0)data[index]=auto;else data.push(auto);
+        }else if(!alias && index>=0 && ['free','cloud-only'].includes(access.grant.mode)){
+          data.splice(index,1);
         }
       }
       return json(res,200,{object:'list',data:data.concat(extras)});
@@ -265,6 +272,11 @@ export function createRouter(routes, env, file, options = {}) {
     const direct=targets.get(alias);
     const installed=alias==='catalog' && !direct && body.model.startsWith('catalog/');
     if(installed && path!=='/v1/chat/completions')return fail(res,400,'Catalog models require Chat Completions');
+    if(access.targets.some(t=>t.publicId===body.model) ||
+        (access.automatic && !direct && (body.model==='auto'||policies.includes(body.model)))){
+      try{await cloud.refresh();access=cloud.access(client);}
+      catch{return fail(res,503,'Cloud configuration unavailable');}
+    }
     const explicit=access.targets.find(t=>t.publicId===body.model);
     const mode=!direct && access.automatic && (body.model==='auto'?access.grant.mode:policies.includes(body.model)&&body.model);
     const smart=!direct && (mode || virtual(body.model,p));
@@ -291,11 +303,11 @@ export function createRouter(routes, env, file, options = {}) {
       choices=order(matches,scheduler).map(({target,m})=>({id:target.id,model:m.model,entry:m}));
       if(!choices.length)return fail(res,409,matches[0].reason);
     } else if (smart) {
-      const members=[...allowed.values()].filter(r=>mode!=='cloud-only' && p?.members.includes(r.id) && local(r) && !manager.job(r));
+      const members=[...allowed.values()].filter(r=>mode!=='cloud-only' && mode!=='free' && p?.members.includes(r.id) && local(r) && !manager.job(r));
       const rows=(await inspect(members,true)).filter(r=>permits(client,allowed.get(r.id),r.model));
       let metrics=new Map();
       try{metrics=learning?.metrics()??metrics;}catch{ /* History is optional. */ }
-      if(preferences.cold && body.model==='auto' && mode!=='cloud-only'){
+      if(preferences.cold && body.model==='auto' && mode!=='cloud-only' && mode!=='free'){
         const groups=await discover(manager,new Map(members.map(t=>[t.id,t])),client);
         for(const options of groups.values())for(const {target,m,busy,reason} of options){
           if(m.loaded || busy || reason || scheduler.load(target))continue;
@@ -347,9 +359,12 @@ export function createRouter(routes, env, file, options = {}) {
           // Keep the reservation if the stream ends without billable usage.
           let rejected=false,outcome;
           try{
-            outcome=await forward(target,path,request,res,tracking,false);
-            rejected=[400,401,403,404,422,429].includes(outcome?.status??res.statusCode);
+            outcome=await forward(target,path,request,res,tracking,retry && access.cfg.retryCloud);
+            if(outcome || res.writableFinished)cloud.observe(target,outcome?.status??res.statusCode,outcome?.retryAfter);
+            rejected=outcome?.notSent || [400,401,403,404,422,429].includes(outcome?.status??res.statusCode);
           }finally{settle(res.writableFinished?tracking?.usage():null,rejected);}
+          // Only explicit rejection or a connection failure before dispatch is safe to retry.
+          if(outcome?.retry && !res.destroyed){res.removeHeader('x-router-route');continue;}
           if(outcome && !res.destroyed)return fail(res,outcome.status,'Cloud provider returned HTTP '+outcome.status);
           return;
         }
@@ -424,6 +439,15 @@ export function createRouter(routes, env, file, options = {}) {
     if(!res.destroyed)fail(res,503,'No server immediately available');
   });
 
+  if(cloud){
+    const refreshCatalog=()=>cloud.refresh().catch(()=>console.warn('Cloud catalog unavailable'));
+    server.once('listening',()=>{
+      refreshCatalog();
+      const timer=setInterval(refreshCatalog,60000);
+      timer.unref();
+      server.once('close',()=>clearInterval(timer));
+    });
+  }
   if(benchmarks){
     const timer=setInterval(()=>benchmarks.tick().catch(()=>console.warn('Benchmark schedule unavailable')),60000);
     timer.unref();

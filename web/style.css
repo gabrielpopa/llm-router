@@ -162,3 +162,6 @@ nav{overflow-x:auto}
   .model-rates{display:flex;gap:16px}
   .model-results{max-height:49dvh}
 }
+.cloud-warning{color:var(--red);font-weight:550}
+.cloud-free{color:var(--green);font-weight:550}
+.cloud-line p{margin:4px 0}

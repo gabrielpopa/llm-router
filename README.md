@@ -577,7 +577,8 @@ SSH tunnel, since plain HTTP exposes keys and codes to network observers.
    For free models, enter 0 for both rates. Blank fields mean unknown
    prices and must be filled before saving. Rates only affect router
    estimates and limits. They do not change provider billing.
-   Confirm any prefilled rates. Prices do not update automatically.
+   Confirm any prefilled rates. **Free only** filters to zero-price
+   catalog entries without known request, image or reasoning fees.
 3. In **Cloud settings**, set daily and monthly limits and enable cloud
    inference. Choose an optional reference model for local savings.
 4. In **Policies**, select the primary key or a named client, check the exact
@@ -608,7 +609,7 @@ A cloud request can send the full conversation, including past local
 messages, files and tool results. Use a separate router key for each app
 and a fresh conversation when switching trust boundaries. Automatic
 access requires checking the confirmation box in **Policies**. It enables
-the four aliases below and sets the selected policy for `router/auto`.
+the eligible aliases below and sets the selected policy for `router/auto`.
 An explicit model request stays on its chosen provider. Other local
 strategies, including `router/local-only`, never select cloud providers.
 
@@ -618,10 +619,20 @@ strategies, including `router/local-only`, never select cloud providers.
 | `quality-first` | Compare the configured cloud preference (0–100) with the local weighted score. |
 | `cheapest` | Count local inference as zero and sort cloud options by estimated input and output cost. |
 | `cloud-only` | Use only permitted cloud models, starting with the lowest estimated cost. |
+| `free` | Select a verified free cloud model by quality preference, then context size. |
+| `free-first` | Prefer verified free cloud models, then eligible local models. |
+| `local-then-free` | Prefer local models, then verified free cloud models. |
+
+To use the free aliases in Pi, publish a verified free model and grant it
+to the Pi key under **Policies** with automatic routing enabled. Pick
+`router/free`, `router/free-first` or `router/local-then-free` in Pi. These
+three aliases exclude paid candidates even if the key can use them.
+To keep an entire key free of paid cloud models, grant only free IDs
+and set its daily limit to zero. Choosing a policy for `auto` leaves
+other granted aliases and explicit models available.
 
 The cost comparison approximates input as JSON bytes divided by four and
-uses the output limit or 512 tokens. The router does not replay a dispatched
-cloud call on another provider. If a budget rejects the selected model the
+uses the output limit or 512 tokens. If a budget rejects the selected model the
 router returns HTTP 402. Inference stays local unless a compatible provider,
 published model and client permission are all enabled.
 
@@ -634,6 +645,36 @@ each router installation separate. The private .cloud.json file contains
 credentials in plaintext, uses mode 0600 and is excluded from Git.
 Anyone who can view the dashboard can see provider names, policies and
 cost figures. Edit codes are required for changes and discovery.
+
+### Catalog refresh, prices and cooldowns
+
+While cloud inference is enabled, the router checks enabled providers with
+published models at startup and every 15 minutes. Checks fetch model lists
+without prompts. **Discover models** forces a refresh. Failed checks retry
+after one minute. **Providers** shows check times, catalog errors, price
+changes, the last HTTP status from inference and cooldowns. Refreshing
+never publishes new models or changes client permissions.
+
+Positive catalog rates update paid estimates and reservations in memory.
+When no prices are available, paid models use their saved or last known
+rates. **Review prices** lets you save a new baseline. A saved zero-price
+model needs a recent, successful catalog check with both rates zero.
+Missing, unknown or newly paid entries stop routing, including explicit
+requests. Review and save the paid rates to authorize a switch. A paid
+model that drops to zero also needs confirmation before joining free
+routes. For OpenRouter the router additionally sets [provider price
+limits](https://openrouter.ai/docs/guides/routing/provider-selection)
+to zero for free requests. Catalog checks cannot guarantee a third
+party's final invoice or detect every optional fee.
+
+HTTP 429 pauses that model for the provider's Retry-After interval
+(up to 24 hours, default one minute). HTTP 404 pauses it for 15 minutes
+and server errors for 30 seconds. State resets on restart. Other eligible
+models remain available. **Cloud settings → Retry automatic routes after
+cloud rejection** is off by default. When enabled with fallback allowed,
+an automatic request can try the next candidate after HTTP 404, HTTP 429
+or connection failure before dispatch. Explicit requests, ambiguous server
+errors and started streams are never replayed.
 
 ### Reading Costs
 

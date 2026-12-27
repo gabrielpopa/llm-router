@@ -13,7 +13,65 @@ export const endpoints={
   groq:'https://api.groq.com/openai/v1',
   custom:''
 };
-export const policies=['local-first','quality-first','cheapest','cloud-only'];
+export const freeModes=['free','free-first','local-then-free'];
+const zero=m=>m.input===0&&m.output===0;
+const catalogInterval=15*60_000;
+function cooldown(value){
+  const seconds=Number(value);
+  const ms=Number.isFinite(seconds)?seconds*1000:Date.parse(value)-Date.now();
+  return Math.min(86400000,ms>0?ms:60000);
+}
+
+// Health is scoped to the endpoint and credentials. Only published models reach clients.
+class Catalog {
+  constructor(p){
+    this.provider=p;
+    this.events=new Map();
+  }
+  async refresh(force=false){
+    if(this.pending)return this.pending;
+    if(!force && Date.now()<this.next)return;
+    this.pending=discover(this.provider).then(result=>{
+      this.models=new Map(result.models.map(m=>[m.id,m]));
+      this.checked=Date.now();
+      this.next=this.checked+catalogInterval;
+      this.error=null;
+      return result;
+    }).catch(error=>{
+      this.error=error.message;
+      this.next=Date.now()+60000;
+      throw error;
+    }).finally(()=>{this.pending=null;});
+    return this.pending;
+  }
+  observe(model,status,retryAfter){
+    const now=Date.now();
+    const wait=status===429?cooldown(retryAfter):status===404?catalogInterval:status>=500?30000:0;
+    const until=Math.max(this.events.get(model)?.until??0,now+wait);
+    this.events.set(model,{status,at:now,until});
+  }
+  inspect(model){
+    const current=this.models?.get(model.model);
+    const fresh=!current?.extraFees && this.checked && Date.now()-this.checked<catalogInterval+60000 && !this.error;
+    const rates=current?.input!=null && current?.output!=null?{input:current.input,output:current.output}:null;
+    const changed=rates && (model.input!==rates.input||model.output!==rates.output);
+    const free=zero(model);
+    const event=this.events.get(model.model);
+    const until=event?.until>Date.now()?event.until:null;
+    let blocked;
+    if(current?.extraFees && free)blocked='Additional provider fees';
+    else if(free && !(fresh && rates && zero(rates)))
+      blocked=rates&&!zero(rates)?'Price increased. Approve paid rates to resume.':'Free pricing unverified';
+    else if(this.models && !current)blocked='Missing from catalog';
+    else if(until)blocked='Cooling down';
+    // Never lower a paid reservation to zero without explicit confirmation.
+    const effective=!free && rates && !zero(rates)?rates:{input:model.input,output:model.output};
+    return {blocked,until,last:event?.status,at:event?.at,
+      changed:changed?rates:null,verifiedFree:!!(free&&fresh&&rates&&zero(rates)),effective};
+  }
+}
+
+export const policies=['local-first','quality-first','cheapest','cloud-only',...freeModes];
 const reserved=['auto','available','fast','coding','vision','reasoning','balanced','efficient','large-context','local-only','pool','catalog',...policies];
 const check=(ok,message,status)=>{if(!ok)throw new CloudError(message,status);};
 const amount=n=>Number.isFinite(n)&&n>=0&&n<=100000;
@@ -59,6 +117,7 @@ function discoveredModel(m,id){
   return {id,name,size:size??hint?.[1].toUpperCase()??null,inferredSize:!size&&!!hint,
     context:[m.context_length,m.context_window,m.max_input_tokens,m.top_provider?.context_length].find(positive),
     maxTokens:[m.max_output_tokens,m.top_provider?.max_completion_tokens,m.max_completion_tokens].find(positive),
+    ...(['request','image','internal_reasoning'].some(key=>m.pricing?.[key]!=null && Number(m.pricing[key])!==0)?{extraFees:true}:{}),
     input:tokenRate(m.pricing?.prompt),output:tokenRate(m.pricing?.completion),
     vision:m.capabilities?.vision===true||m.architecture?.input_modalities?.includes?.('image')===true,
     tools:m.capabilities?.tools===true||supported.includes('tools'),
@@ -69,9 +128,10 @@ async function discover(provider){
     {authorization:'Bearer '+provider.token};
   const models=[];
   try{
+    const signal=AbortSignal.timeout(9000);
     let next='';
     for(let page=0;page<10;page++){
-      const r=await fetch(provider.baseUrl+'/models'+next,{headers,redirect:'error',signal:AbortSignal.timeout(9000)});
+      const r=await fetch(provider.baseUrl+'/models'+next,{headers,redirect:'error',signal});
       if(!r.ok){await r.body?.cancel();throw new CloudError('Discovery returned HTTP '+r.status+'.',502);}
       const json=await r.json();
       check(Array.isArray(json.data),'Provider does not support discovery. Enter a model manually.',502);
@@ -91,6 +151,30 @@ export class Cloud {
   constructor(file,clientFile,costs,targets,master){
     Object.assign(this,{file,clientFile,costs,targets,master});
   }
+  catalogs=new Map();
+  catalog(p){
+    const old=this.catalogs.get(p.id);
+    if(old && old.provider.token===p.token && old.provider.baseUrl===p.baseUrl && old.provider.kind===p.kind)return old;
+    const entry=new Catalog(p);
+    this.catalogs.set(p.id,entry);
+    return entry;
+  }
+  async refresh(){
+    const cfg=this.read();
+    if(!cfg.enabled)return;
+    await Promise.allSettled(cfg.providers.filter(p=>p.enabled&&p.models.length).map(p=>this.catalog(p).refresh()));
+  }
+  observe(target,status,retryAfter){
+    const entry=this.catalogs.get(target.id);
+    if(entry?.provider.token===target.token && entry.provider.baseUrl===target.baseUrl)
+      entry.observe(target.model,status,retryAfter);
+  }
+  describe(provider){
+    const {token,...p}=provider;
+    const catalog=this.catalog(provider);
+    return {...p,checked:catalog.checked,error:catalog.error,
+      models:p.models.map(m=>({...m,health:catalog.inspect(m)}))};
+  }
   read(){
     if(!existsSync(this.file))return {version:'0',enabled:false,providers:[],grants:[],daily:null,monthly:null,reference:''};
     return JSON.parse(readFileSync(this.file,'utf8'));
@@ -101,11 +185,12 @@ export class Cloud {
   report(){
     const cfg=this.read(),users=this.users();
     const routes=this.targets();
-    const reference=cfg.providers.flatMap(p=>p.models.filter(m=>p.id+'/'+m.model===cfg.reference))[0];
+    const providers=cfg.providers.map(p=>this.describe(p));
+    const reference=providers.flatMap(p=>p.models.filter(m=>p.id+'/'+m.model===cfg.reference))[0]?.health.effective;
     const localIds=new Set([...routes.values()].filter(local).map(t=>t.id));
     return {...cfg,endpoints,users:users.map(u=>u.name),
       grants:cfg.grants.filter(g=>users.some(u=>u.name===g.name && u.hash===g.hash)).map(({hash,...g})=>g),
-      providers:cfg.providers.map(({token,...p})=>p),
+      providers,
       costs:this.costs.report(reference,localIds)};
   }
   change(input){
@@ -122,9 +207,10 @@ export class Cloud {
       }
       case 'discover':
         check(p,'Choose a provider.');
-        return discover(p);
+        return this.catalog(p).refresh(true);
       case 'remove':
         check(p,'Unknown provider.');
+        this.catalogs.delete(p.id);
         cfg.providers=cfg.providers.filter(v=>v!==p);
         for(const g of cfg.grants)g.models=g.models.filter(id=>!id.startsWith(p.id+'/'));
         if(cfg.reference.startsWith(p.id+'/'))cfg.reference='';
@@ -144,7 +230,7 @@ export class Cloud {
       }
       case 'global':
         check(typeof input.reference==='string' && (!input.reference || cfg.providers.some(p=>p.models.some(m=>p.id+'/'+m.model===input.reference))),'Invalid reference model.');
-        Object.assign(cfg,limits(input),{enabled:input.enabled===true,reference:input.reference});
+        Object.assign(cfg,limits(input),{retryCloud:input.retryCloud===true,enabled:input.enabled===true,reference:input.reference});
         break;
       case 'grant':{
         const user=this.users().find(u=>u.name===input.name);
@@ -166,6 +252,7 @@ export class Cloud {
     const temp=this.file+'.tmp-'+cfg.version;
     writeFileSync(temp,JSON.stringify(cfg,null,2)+'\n',{mode:0o600,flag:'wx'});
     renameSync(temp,this.file);
+    if(cfg.enabled && ['global','provider','model'].includes(input.action))this.refresh().catch(()=>{});
     return {ok:true};
   }
   access(client){
@@ -176,19 +263,31 @@ export class Cloud {
       if(!p.enabled || this.targets().has(p.id))continue;
       for(const m of p.models){
         const publicId=p.id+'/'+m.model;
-        if(grant.models.includes(publicId))targets.push({...m,publicId,id:p.id,kind:p.kind,token:p.token,baseUrl:p.baseUrl});
+        if(!grant.models.includes(publicId))continue;
+        const health=this.catalog(p).inspect(m);
+        targets.push({...m,...health.effective,health,publicId,id:p.id,kind:p.kind,token:p.token,baseUrl:p.baseUrl});
       }
     }
     return {cfg,grant,targets,automatic:targets.length>0 && grant.mode!=='direct'};
   }
   reserve(client,previous,target,body){
     const {cfg,grant,targets}=this.access(client);
-    check(cfg.version===previous.cfg.version && targets.some(t=>t.publicId===target.publicId),'Cloud access changed. Refresh and retry.',403);
+    const latest=targets.find(t=>t.publicId===target.publicId);
+    check(cfg.version===previous.cfg.version && latest,'Cloud access changed. Refresh and retry.',403);
+    check(!latest.health.blocked,latest.health.blocked,latest.health.until?429:503);
+    check(latest.input===target.input&&latest.output===target.output,'Cloud rates changed. Retry with current prices.',409);
     check(body.n==null || body.n===1,'Only a single cloud completion is supported.');
     const output=body.max_completion_tokens??body.max_tokens??target.maxTokens;
     check(positive(output)&&output<=target.maxTokens,'Requested output exceeds the cloud model limit.');
     const payload={...body,model:target.model};
     if(!target.reasoning || ['none','off'].includes(payload.reasoning_effort))delete payload.reasoning_effort;
+    // A client cannot supply an alternate upstream model or fallback list.
+    delete payload.models;
+    delete payload.route;
+    if(target.kind==='openrouter' && zero(target)){
+      payload.provider={...body.provider,max_price:{prompt:0,completion:0,request:0,image:0}};
+      check(!body.plugins?.length && !body.web_search_options && !body.preset,'Paid add-ons are unavailable on free models.');
+    }
     // Local inference extensions are not part of cloud Chat Completions.
     for(const field of ['chat_template_kwargs','enable_thinking','top_k','min_p'])delete payload[field];
     delete payload.max_tokens;
@@ -200,14 +299,18 @@ export class Cloud {
 }
 
 export function cloudModels(access,localModels){
-  const result=access.targets.map(t=>({id:t.publicId,object:'model',owned_by:t.id,created:0,cloud:true,
+  const result=access.targets.map(t=>({id:t.publicId,object:'model',owned_by:t.id,created:0,cloud:true,available:!t.health.blocked,free:t.health.verifiedFree,
     context_length:t.contextWindow,max_output_tokens:t.maxTokens,pricing:{input:t.input,output:t.output},
     capabilities:{tools:t.tools,vision:t.vision,reasoning:t.reasoning}}));
   if(access.automatic){
     const direct=[...result];
     for(const id of policies){
-      const eligible=id==='cloud-only'?direct:direct.concat(localModels.filter(m=>m.id==='auto'));
-      result.push({id,object:'model',owned_by:'router',created:0,virtual:true,cloud:true,
+      const free=freeModes.includes(id);
+      const pool=direct.filter(m=>m.available && (!free||m.free));
+      if(free && !direct.some(m=>m.free))continue;
+      const eligible=id==='cloud-only'||id==='free'?pool:pool.concat(localModels.filter(m=>m.id==='auto'));
+      if(!eligible.length)continue;
+      result.push({id,object:'model',owned_by:'router',created:0,virtual:true,cloud:true,free,
         context_length:Math.min(...eligible.map(m=>m.context_length)),max_output_tokens:Math.min(...eligible.map(m=>m.max_output_tokens)),
         capabilities:{tools:eligible.some(m=>m.capabilities?.tools),vision:eligible.some(m=>m.capabilities?.vision),
           reasoning:eligible.every(m=>m.capabilities?.reasoning)}});
@@ -220,11 +323,16 @@ export function cloudChoices(access,mode,body,locals,exclude=[]){
   const output=body.max_completion_tokens??body.max_tokens??512;
   const input=Math.ceil(Buffer.byteLength(JSON.stringify(body))/4);
   const image=Array.isArray(body.messages)&&body.messages.some(m=>Array.isArray(m?.content)&&m.content.some(c=>c?.type==='image_url'));
-  const options=access.targets.filter(t=>!exclude.includes(t.publicId) && (!body.tools?.length||t.tools) && (!image||t.vision) &&
+  const options=access.targets.filter(t=>!t.health.blocked && (!freeModes.includes(mode)||t.health.verifiedFree) && !exclude.includes(t.publicId) && (!body.tools?.length||t.tools) && (!image||t.vision) &&
     (!body.reasoning_effort||['off','none'].includes(body.reasoning_effort)||t.reasoning) &&
     (body.max_completion_tokens??body.max_tokens??0)<=t.maxTokens).map(t=>({cloud:t,id:t.id,model:t.model,
       estimate:cost(t,input,Math.min(output,t.maxTokens)),reason:mode+' · cloud'}));
   options.sort((a,b)=>a.estimate-b.estimate);
+  if(freeModes.includes(mode)){
+    options.sort((a,b)=>b.cloud.quality-a.cloud.quality || b.cloud.contextWindow-a.cloud.contextWindow);
+    if(mode==='free')return options;
+    return mode==='free-first'?options.concat(locals):locals.concat(options);
+  }
   if(mode==='cloud-only')return options;
   const combined=locals.concat(options);
   if(mode==='quality-first'){

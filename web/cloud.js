@@ -3,7 +3,7 @@ let cloudData,cloudSeq=0;
 const usd=n=>n==null?'—':'$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:8});
 const limitLabel=n=>n==null?'Unlimited':usd(n);
 const names={openai:'OpenAI',anthropic:'Anthropic',google:'Google Gemini',groq:'Groq',openrouter:'OpenRouter',deepseek:'DeepSeek',custom:'Custom OpenAI-compatible'};
-const modes={off:'Local only',direct:'Explicit cloud models only','local-first':'Local first','quality-first':'Quality first',cheapest:'Cheapest','cloud-only':'Cloud only'};
+const modes={off:'Local only',direct:'Explicit cloud models only','local-first':'Local first','quality-first':'Quality first',cheapest:'Cheapest','cloud-only':'Cloud only',free:'Free cloud only','free-first':'Free cloud first, then local','local-then-free':'Local first, then free cloud'};
 const modelIDs=()=>cloudData.providers.flatMap(p=>p.models.map(m=>p.id+'/'+m.model));
 
 async function refreshCloud(message=''){
@@ -22,6 +22,8 @@ async function refreshCloud(message=''){
     controls.append(control('Cloud settings',()=>cloudEditor('global')));
     if(tab===5){
       controls.append(control('Add provider',()=>cloudEditor('provider'),'primary'));
+      const changes=reply.providers.flatMap(p=>p.models).filter(m=>m.health.changed).length;
+      if(changes)content.append(node('p',changes+' model price change'+(changes===1?'':'s')+' to review below.','cloud-warning'));
       if(!reply.providers.length)content.append(node('p','Add a connection, publish selected chat models, then grant access under Policies.'));
       for(const p of reply.providers){
         const section=node('section',null,'cloud-block');
@@ -29,14 +31,23 @@ async function refreshCloud(message=''){
         actions.append(control('Discover models',()=>cloudEditor('discover',p),'primary'),
           control('Add model',()=>cloudEditor('model',p)),control('Edit provider',()=>cloudEditor('provider',p)),
           control('Remove provider',()=>cloudEditor('remove',p),'danger'));
+        const checked=p.checked?'Catalog checked '+new Date(p.checked).toLocaleString():'Catalog not checked';
         section.append(node('h3',p.id+' · '+names[p.kind]+' · '+(p.enabled?'Enabled':'Disabled')),
-          node('small',p.baseUrl),actions);
+          node('small',p.baseUrl),node('p',checked+(p.error?' · '+p.error:''),p.error?'cloud-warning':''),actions);
         for(const m of p.models){
           const line=node('div',null,'row cloud-line'),info=node('div');
+          const h=m.health,rate=h.effective;
+          const state=h.blocked||(h.verifiedFree?'Verified free':p.error?'Catalog unavailable':p.checked?'Listed':'Unchecked');
           info.append(node('h3',p.id+'/'+m.model),node('small',num(m.contextWindow)+' ctx · '+num(m.maxTokens)+' output · '+
-            usd(m.input)+' in / '+usd(m.output)+' out per 1M tokens'));
+            usd(rate.input)+' in / '+usd(rate.output)+' out per 1M tokens'),
+            node('p',state+(h.until?' until '+new Date(h.until).toLocaleTimeString():'')+
+              (h.last?' · Last request HTTP '+h.last+' at '+new Date(h.at).toLocaleString():''),
+              h.blocked?'cloud-warning':h.verifiedFree?'cloud-free':''));
+          if(h.changed)info.append(node('p','Price change · Saved '+usd(m.input)+' / '+usd(m.output)+
+            ' → Catalog '+usd(h.changed.input)+' / '+usd(h.changed.output)+' per 1M tokens','cloud-warning'));
           const buttons=node('div',null,'actions');
           buttons.append(control('Configure',()=>cloudEditor('model',p,m)),control('Unpublish',()=>cloudEditor('unpublish',p,m)));
+          if(h.changed)buttons.append(control('Review prices',()=>cloudEditor('model',p,{...m,...h.changed})));
           line.append(info,buttons);
           section.append(line);
         }
@@ -96,7 +107,10 @@ function discoverPicker(p,models){
   const controls=node('div',null,'model-controls');
   controls.append(search,sort);
   count.setAttribute('role','status');
-  picker.replaceChildren(controls,count,list);
+  const free=node('input'),label=node('label','Free only','check');
+  free.type='checkbox';
+  label.append(free);
+  picker.replaceChildren(controls,label,count,list);
   const published=new Map(p.models.map(m=>[m.model,m]));
   const rows=models.map(m=>{
     const saved=published.get(m.id);
@@ -107,6 +121,7 @@ function discoverPicker(p,models){
     const details=[m.size&&m.size+' params'+(m.inferredSize?' (from name)':''),
       m.context&&num(m.context)+' ctx',m.maxTokens&&num(m.maxTokens)+' max output',
       m.tools&&'Tools',m.vision&&'Vision',m.reasoning&&'Reasoning'];
+    if(m.input===0&&m.output===0)details.unshift(m.extraFees?'Extra fees':'Free');
     if(saved)details.unshift('Published');
     info.append(node('small',details.filter(Boolean).join(' · ')));
     rates.append(node('span',usd(m.input)+' in'),node('span',usd(m.output)+' out'));
@@ -115,7 +130,7 @@ function discoverPicker(p,models){
   });
   function render(){
     const terms=search.value.toLowerCase().trim().split(/\s+/);
-    const matches=rows.filter(row=>terms.every(term=>row.text.includes(term)));
+    const matches=rows.filter(row=>(!free.checked||row.m.input===0&&row.m.output===0&&!row.m.extraFees)&&terms.every(term=>row.text.includes(term)));
     const key=sort.value;
     matches.sort(({m:a},{m:b})=>{
       const delta=key==='name'?0:key==='context'?(b.context??0)-(a.context??0):(a[key]??Infinity)-(b[key]??Infinity);
@@ -133,7 +148,7 @@ function discoverPicker(p,models){
     cloudDialog.scrollTop=0;
     search.focus();
   }
-  search.oninput=sort.onchange=render;
+  search.oninput=sort.onchange=free.onchange=render;
   search.onkeydown=e=>{
     if(e.isComposing)return;
     if(e.key==='ArrowDown'||e.key==='Enter'){
@@ -185,6 +200,8 @@ function cloudEditor(action,p,item={},back){
   };
   if(action==='global'){
     field('Enable cloud inference','enabled','checkbox',cloudData.enabled);
+    field('Retry automatic routes after cloud rejection','retryCloud','checkbox',cloudData.retryCloud);
+    note('Try the next eligible model after HTTP 404, HTTP 429 or a connection failure before sending. Explicit choices stay pinned.');
     budgets(cloudData);
     field('Local savings reference','reference','select',cloudData.reference,
       Object.fromEntries([['','None'],...modelIDs().map(id=>[id,id])]));
@@ -203,21 +220,24 @@ function cloudEditor(action,p,item={},back){
     note('Fetch the model list from '+p.baseUrl+' using its saved credentials. This sends no prompts. Only models you publish appear in Pi.');
   }else if(action==='model'){
     if(back)cloudFields.append(control('← Back to results',back));
+    if(item.health?.changed)note('Check the new catalog rates before saving. Saving positive rates authorizes paid routing for keys with access to this model.');
     if(item.model)$('cloud-heading').textContent='Configure published model';
     field('Upstream model ID','model','text',item.model??item.id,{required:true,readOnly:!!item.model});
     const limits=grid(),prices=grid();
     field('Context tokens','contextWindow','number',item.contextWindow??item.context,{min:1,required:true},limits);
     field('Max output tokens','maxTokens','number',item.maxTokens,{min:1,required:true},limits);
     for(const k of ['input','output'])field((k==='input'?'Input':'Output')+' USD / 1M',k,'number',item[k],{min:0,step:'any',required:true},prices);
-    note('For free models, enter 0 for both prices. The router uses these rates for spending limits. They do not change provider billing.');
+    note('Free models require both rates set to 0 and verified by the catalog. Paid rates update from the catalog when available.');
     field('Quality preference (0–100)','quality','number',item.quality??50,{min:0,max:100,required:true});
     for(const k of ['tools','vision','reasoning'])field('Supports '+k,k,'checkbox',item[k]);
     note('Verify rates, limits and Chat Completions support with your provider. Quality preference is used by quality-first.');
   }else if(action==='grant'){
     field('Policy for auto','mode','select',item.mode,modes);
+    note('Free routes use only verified zero-price cloud models and never fall back to paid models. Choose a published free model below to make these aliases available.');
     note('Permitted cloud models');
-    for(const id of modelIDs()){
-      const el=field(id,'models','checkbox',item.models.includes(id));
+    for(const provider of cloudData.providers)for(const model of provider.models){
+      const id=provider.id+'/'+model.model;
+      const el=field(id+(model.health.verifiedFree?' · Verified free':''),'models','checkbox',item.models.includes(id));
       el.value=id;
     }
     if(!modelIDs().length)note('Publish a provider model first.');
@@ -230,7 +250,7 @@ function cloudEditor(action,p,item={},back){
     const data=new FormData(cloudForm),v=k=>data.get(k),number=k=>v(k)===''?null:Number(v(k));
     const body={action,version,id:p?.id};
     if(action==='global'||action==='grant')Object.assign(body,{daily:number('daily'),monthly:number('monthly')});
-    if(action==='global')Object.assign(body,{enabled:data.has('enabled'),reference:v('reference')});
+    if(action==='global')Object.assign(body,{enabled:data.has('enabled'),reference:v('reference'),retryCloud:data.has('retryCloud')});
     if(action==='grant')Object.assign(body,{name:item.name,mode:v('mode'),models:data.getAll('models'),confirm:data.has('confirm')});
     if(action==='provider')Object.assign(body,{id:v('id'),kind:p?.kind??v('kind'),baseUrl:v('baseUrl'),token:v('token').trim(),enabled:data.has('enabled')});
     if(action==='model')Object.assign(body,{model:v('model'),contextWindow:number('contextWindow'),maxTokens:number('maxTokens'),
@@ -241,7 +261,9 @@ function cloudEditor(action,p,item={},back){
       const result=await api('cloud',body,v('code').trim());
       if(action==='discover'){
         if(!result.models.length)throw Error('No models returned.');
-        if(cloudDialog.open)discoverPicker(p,result.models);return;
+        if(cloudDialog.open)discoverPicker(p,result.models);
+        refreshCloud('Catalog refreshed');
+        return;
       }
       cloudDialog.close();
       await refreshCloud('Changes saved');
@@ -253,4 +275,4 @@ function cloudEditor(action,p,item={},back){
 }
 $('cloud-close').onclick=()=>cloudDialog.close();
 cloudDialog.onclose=()=>{picker.replaceChildren();cloudForm.reset();cloudFields.replaceChildren();cloudForm.onsubmit=null;};
-setInterval(()=>{if(!document.hidden && tab===6 && !cloudDialog.open)refreshCloud();},15000);
+setInterval(()=>{if(!document.hidden && (tab===6||tab===5) && !cloudDialog.open)refreshCloud();},15000);
