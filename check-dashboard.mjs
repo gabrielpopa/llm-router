@@ -35,6 +35,12 @@ const upstream=http.createServer(async(req,res)=>{
   ]});
   if(req.url==='/models/unload'){loaded=false;return send({success:true});}
   if(req.url==='/models/load'){loaded=true;return send({success:true});}
+  if(req.url==='/v1/models'&&req.headers.authorization==='Bearer dummy-cloud')return send({data:[
+    ...Array.from({length:300},(_,i)=>({id:'other/model-'+i})),
+    {id:'org/qwen-35b',name:'Qwen Flash',pricing:{prompt:'0.00000012',completion:'0.0000008'},
+      context_length:131072,top_provider:{max_completion_tokens:8192}},
+    {id:model,context_length:262144}
+  ]});
   if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'deepseek-v4.1-flash-1214',context_length:262144,capabilities:{vision:true,reasoning:true,tools:true}}]}));
   res.writeHead(404).end();
 });
@@ -83,8 +89,29 @@ try{
   await saveCloud();
   await page.getByText('Discover models',{exact:true}).click();
   await saveCloud();
+  const search=cloud.getByRole('searchbox'),choices=cloud.locator('.model-choice');
+  await search.waitFor();
+  assert.equal(await choices.count(),302);
+  await cloud.getByLabel('Sort models').selectOption('input');
+  assert.match(await choices.first().innerText(),/Qwen Flash/);
+  await search.fill('no-such-model');
+  await cloud.getByText(/No matches/).waitFor();
+  await search.fill('FLASH qWe 35');
+  assert.equal(await choices.count(),1);
+  assert.match(await choices.innerText(),/35B params.*131,072 ctx.*8,192 max output/);
+  assert.match(await choices.innerText(),/\$0.12 in\s+\$0.80 out/);
+  await page.setViewportSize({width:375,height:720});
+  assert.ok(await cloud.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await search.press('Enter');
+  assert.equal(await cloud.locator('[name=input]').inputValue(),'0.12');
+  assert.equal(await cloud.locator('[name=maxTokens]').inputValue(),'8192');
+  await cloud.getByText('← Back to results').click();
+  assert.equal(await search.inputValue(),'FLASH qWe 35');
+  await page.setViewportSize({width:1350,height:940});
+  await search.fill('deepseek');
+  await choices.click();
   await cloud.locator('[name=model]').waitFor();
-  for(const [name,value] of Object.entries({maxTokens:'100',input:'1',output:'2'}))
+  for(const [name,value] of Object.entries({maxTokens:'100',input:'0',output:'0'}))
     await cloud.locator('[name='+name+']').fill(value);
   await saveCloud();
   await page.getByText('custom/deepseek-v4.1-flash-1214',{exact:true}).waitFor();

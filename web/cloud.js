@@ -84,7 +84,77 @@ function renderCosts(content,costs){
   benchTable(lines.id,['Model','Client','When','Input','Output','State','USD'],costs.recent.map(r=>[
     r.provider+'/'+r.model,r.client,date(r.started)+' '+clock(r.started),num(r.input),num(r.output),r.state,usd(r.usd)]),'No cloud requests.');
 }
-function cloudEditor(action,p,item={},discovery=[]){
+const picker=$('cloud-picker');
+function discoverPicker(p,models){
+  const search=node('input'),sort=node('select'),count=node('small'),list=node('div',null,'model-results');
+  search.type='search';
+  search.placeholder='Filter by name or ID, e.g. qwen 35b';
+  search.setAttribute('aria-label','Filter models');
+  sort.setAttribute('aria-label','Sort models');
+  for(const [key,label] of [['name','Name A–Z'],['input','Lowest input price'],['output','Lowest output price'],['context','Largest context']])
+    sort.append(new Option(label,key));
+  const controls=node('div',null,'model-controls');
+  controls.append(search,sort);
+  count.setAttribute('role','status');
+  picker.replaceChildren(controls,count,list);
+  const published=new Map(p.models.map(m=>[m.model,m]));
+  const rows=models.map(m=>{
+    const saved=published.get(m.id);
+    const button=control('',()=>cloudEditor('model',p,saved??m,show),'model-choice');
+    const info=node('span'),rates=node('span',null,'model-rates');
+    info.append(node('b',m.name||m.id));
+    if(m.name&&m.name!==m.id)info.append(node('small',m.id));
+    const details=[m.size&&m.size+' params'+(m.inferredSize?' (from name)':''),
+      m.context&&num(m.context)+' ctx',m.maxTokens&&num(m.maxTokens)+' max output',
+      m.tools&&'Tools',m.vision&&'Vision',m.reasoning&&'Reasoning'];
+    if(saved)details.unshift('Published');
+    info.append(node('small',details.filter(Boolean).join(' · ')));
+    rates.append(node('span',usd(m.input)+' in'),node('span',usd(m.output)+' out'));
+    button.append(info,rates);
+    return {m,button,text:(m.id+' '+(m.name||'')).toLowerCase()};
+  });
+  function render(){
+    const terms=search.value.toLowerCase().trim().split(/\s+/);
+    const matches=rows.filter(row=>terms.every(term=>row.text.includes(term)));
+    const key=sort.value;
+    matches.sort(({m:a},{m:b})=>{
+      const delta=key==='name'?0:key==='context'?(b.context??0)-(a.context??0):(a[key]??Infinity)-(b[key]??Infinity);
+      return delta||(a.name||a.id).localeCompare(b.name||b.id,undefined,{numeric:true});
+    });
+    count.textContent=matches.length+' of '+rows.length+' models · USD per 1M tokens · — unavailable';
+    list.replaceChildren(...matches.map(row=>row.button));
+    if(!matches.length)list.append(node('p','No matches. Try a shorter name or clear the search.'));
+    list.scrollTop=0;
+  }
+  function show(){
+    cloudForm.hidden=true;
+    picker.hidden=false;
+    $('cloud-heading').textContent='Discover models · '+p.id;
+    cloudDialog.scrollTop=0;
+    search.focus();
+  }
+  search.oninput=sort.onchange=render;
+  search.onkeydown=e=>{
+    if(e.isComposing)return;
+    if(e.key==='ArrowDown'||e.key==='Enter'){
+      e.preventDefault();
+      const first=list.querySelector('button');
+      if(e.key==='Enter')first?.click();else first?.focus();
+    }
+  };
+  list.onkeydown=e=>{
+    if(!['ArrowDown','ArrowUp'].includes(e.key))return;
+    e.preventDefault();
+    if(e.key==='ArrowDown')e.target.nextElementSibling?.focus();
+    else (e.target.previousElementSibling??search).focus();
+  };
+  render();
+  show();
+}
+function cloudEditor(action,p,item={},back){
+  picker.hidden=true;
+  cloudForm.hidden=false;
+  cloudDialog.scrollTop=0;
   const version=cloudData.version;
   cloudForm.reset();
   cloudFields.replaceChildren();
@@ -132,16 +202,14 @@ function cloudEditor(action,p,item={},discovery=[]){
   }else if(action==='discover'){
     note('Fetch the model list from '+p.baseUrl+' using its saved credentials. This sends no prompts. Only models you publish appear in Pi.');
   }else if(action==='model'){
-    if(discovery.length){
-      const ids=Object.fromEntries(discovery.map(m=>[m.id,m.id]));
-      const select=field('Discovered models','choice','select',item.id,ids);
-      select.onchange=()=>cloudEditor('model',p,discovery.find(m=>m.id===select.value),discovery);
-    }
+    if(back)cloudFields.append(control('← Back to results',back));
+    if(item.model)$('cloud-heading').textContent='Configure published model';
     field('Upstream model ID','model','text',item.model??item.id,{required:true,readOnly:!!item.model});
     const limits=grid(),prices=grid();
     field('Context tokens','contextWindow','number',item.contextWindow??item.context,{min:1,required:true},limits);
     field('Max output tokens','maxTokens','number',item.maxTokens,{min:1,required:true},limits);
     for(const k of ['input','output'])field((k==='input'?'Input':'Output')+' USD / 1M',k,'number',item[k],{min:0,step:'any',required:true},prices);
+    note('For free models, enter 0 for both prices. The router uses these rates for spending limits. They do not change provider billing.');
     field('Quality preference (0–100)','quality','number',item.quality??50,{min:0,max:100,required:true});
     for(const k of ['tools','vision','reasoning'])field('Supports '+k,k,'checkbox',item[k]);
     note('Verify rates, limits and Chat Completions support with your provider. Quality preference is used by quality-first.');
@@ -173,7 +241,7 @@ function cloudEditor(action,p,item={},discovery=[]){
       const result=await api('cloud',body,v('code').trim());
       if(action==='discover'){
         if(!result.models.length)throw Error('No models returned.');
-        cloudEditor('model',p,result.models[0],result.models);return;
+        if(cloudDialog.open)discoverPicker(p,result.models);return;
       }
       cloudDialog.close();
       await refreshCloud('Changes saved');
@@ -181,7 +249,8 @@ function cloudEditor(action,p,item={},discovery=[]){
     finally{$('cloud-submit').disabled=false;}
   };
   if(!cloudDialog.open)cloudDialog.showModal();
+  if(back)cloudFields.querySelector("button").focus();
 }
 $('cloud-close').onclick=()=>cloudDialog.close();
-cloudDialog.onclose=()=>{cloudForm.reset();cloudFields.replaceChildren();cloudForm.onsubmit=null;};
+cloudDialog.onclose=()=>{picker.replaceChildren();cloudForm.reset();cloudFields.replaceChildren();cloudForm.onsubmit=null;};
 setInterval(()=>{if(!document.hidden && tab===6 && !cloudDialog.open)refreshCloud();},15000);

@@ -27,7 +27,7 @@ function modelConfig(m){
   const {model,contextWindow,maxTokens,input,output,quality}=m;
   check(typeof model==='string' && /^[A-Za-z0-9._:/@+-]{1,250}$/.test(model) &&
     positive(contextWindow)&&positive(maxTokens)&&maxTokens<=contextWindow &&
-    amount(input)&&amount(output)&&input+output>0 && Number.isFinite(quality)&&quality>=0&&quality<=100,
+    amount(input)&&amount(output) && Number.isFinite(quality)&&quality>=0&&quality<=100,
     'Check the model ID, token limits, prices and quality score.');
   return {model,contextWindow,maxTokens,input,output,quality,vision:m.vision===true,tools:m.tools===true,reasoning:m.reasoning===true};
 }
@@ -45,6 +45,25 @@ function newProvider(input,old){
   check(typeof token==='string' && /^[!-~]{1,2048}$/.test(token),'Enter a valid provider API key.');
   return {id,kind,baseUrl,token,enabled:input.enabled===true,models:old?.models??[]};
 }
+function tokenRate(value){
+  if(typeof value==='string' && /^\d*\.?\d+(e[+-]?\d+)?$/i.test(value.trim()))value=Number(value);
+  return amount(value)&&amount(value*1e6)?Number((value*1e6).toPrecision(12)):null;
+}
+function discoveredModel(m,id){
+  const name=[m.display_name,m.name].find(v=>typeof v==='string'&&v.trim())?.trim()||id;
+  const count=m.parameter_count??m.parameters_count??m.details?.parameter_size;
+  const size=typeof count==='string'&&/^\d+(?:\.\d+)?[MBT]$/i.test(count)?count.toUpperCase():
+    Number.isSafeInteger(Number(count))&&Number(count)>0?Number(count).toLocaleString('en-US',{notation:'compact',maximumFractionDigits:2}):null;
+  const hint=(id+' '+name).match(/(?:^|[^a-z0-9])((?:\d+x)?\d+(?:\.\d+)?[mbt])(?=$|[^a-z0-9])/i);
+  const supported=Array.isArray(m.supported_parameters)?m.supported_parameters:[];
+  return {id,name,size:size??hint?.[1].toUpperCase()??null,inferredSize:!size&&!!hint,
+    context:[m.context_length,m.context_window,m.max_input_tokens,m.top_provider?.context_length].find(positive),
+    maxTokens:[m.max_output_tokens,m.top_provider?.max_completion_tokens,m.max_completion_tokens].find(positive),
+    input:tokenRate(m.pricing?.prompt),output:tokenRate(m.pricing?.completion),
+    vision:m.capabilities?.vision===true||m.architecture?.input_modalities?.includes?.('image')===true,
+    tools:m.capabilities?.tools===true||supported.includes('tools'),
+    reasoning:m.capabilities?.reasoning===true||supported.includes('reasoning')};
+}
 async function discover(provider){
   const headers=provider.kind==='anthropic'?{'x-api-key':provider.token,'anthropic-version':'2023-06-01'}:
     {authorization:'Bearer '+provider.token};
@@ -59,9 +78,7 @@ async function discover(provider){
       for(const m of json.data){
         if(typeof m?.id!=='string')continue;
         const id=provider.kind==='google'?m.id.replace(/^models\//,''):m.id;
-        models.push({id,context:m.context_length??m.max_input_tokens,maxTokens:m.max_output_tokens,
-          input:m.pricing?.prompt!=null?Number(m.pricing.prompt)*1e6:null,
-          output:m.pricing?.completion!=null?Number(m.pricing.completion)*1e6:null});
+        models.push(discoveredModel(m,id));
       }
       if(provider.kind!=='anthropic'||!json.has_more||!json.last_id)break;
       next='?after_id='+encodeURIComponent(json.last_id);

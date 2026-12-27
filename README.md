@@ -566,9 +566,17 @@ SSH tunnel, since plain HTTP exposes keys and codes to network observers.
    and its API key, then enable that connection. Each provider ID has one
    fixed endpoint. To change it, create a new provider and grant access again.
 2. **Discover models** sends an authenticated model list request even when
-   inference is disabled. Choose a result or use **Add model** manually.
+   inference is disabled. Filter by any parts of the name or ID, in any
+   order, and sort by name, input price, output price or context size.
+   Prices are USD per million tokens. A dash means the rate is unknown.
+   Parameter counts marked “from name” come from labels such as 35B.
+   Press Enter to open the first match or choose a row to review it.
+   **Back to results** keeps your filter. You can also use **Add model**.
    Publish only Chat Completions models. Check context, max output, tool,
    image and reasoning support and both USD prices per million tokens.
+   For free models, enter 0 for both rates. Blank fields mean unknown
+   prices and must be filled before saving. Rates only affect router
+   estimates and limits. They do not change provider billing.
    Confirm any prefilled rates. Prices do not update automatically.
 3. In **Cloud settings**, set daily and monthly limits and enable cloud
    inference. Choose an optional reference model for local savings.

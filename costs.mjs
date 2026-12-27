@@ -24,7 +24,7 @@ export function costStore(db){
     try{
       for(const [name,limits] of [[null,cfg],[client,grant]]){
         for(const [start,limit] of [[day,limits.daily],[month,limits.monthly]]){
-          if(limit!=null && spent.get(start,name,name).total+amount>Math.round(limit*1e9))
+          if(amount>0 && limit!=null && spent.get(start,name,name).total+amount>Math.round(limit*1e9))
             throw new CloudError('Cloud budget cannot cover the maximum cost of this request.',402);
         }
       }

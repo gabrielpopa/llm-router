@@ -107,8 +107,9 @@
 <button class="primary" id="bench-submit">Confirm</button>
 </form></dialog>
 <dialog id="cloud-dialog" aria-labelledby="cloud-heading">
-<form id="cloud-form" autocomplete="off">
 <div class="row"><h2 id="cloud-heading"></h2><button type="button" id="cloud-close" aria-label="Close cloud settings">✕</button></div>
+<div id="cloud-picker" hidden></div>
+<form id="cloud-form" autocomplete="off">
 <div id="cloud-fields"></div>
 <label>Edit code<input name="code" type="password" required autocomplete="off"></label>
 <small>Run <code>~/router/routes unlock</code> on the router host.</small>

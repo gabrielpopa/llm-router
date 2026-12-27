@@ -28,7 +28,7 @@ async function fixture(t){
   const state={cloud:[],local:[],offline:false,status:200};
   const baseUrl=await listen(t,http.createServer(async(req,res)=>{
     assert.equal(req.headers.authorization,'Bearer private-cloud');
-    if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'org/chat',context_length:1000}]}));
+    if(req.url==='/v1/models')return res.end(JSON.stringify({data:state.catalog??[{id:'org/chat',context_length:1000}]}));
     assert.equal(req.url,'/v1/chat/completions');
     let raw='';
     for await(const chunk of req)raw+=chunk;
@@ -73,6 +73,26 @@ async function fixture(t){
   return {dir,state,cloud,cloudFile,clientFile,client,stats,grant,save,change,list,chat,url};
 }
 
+test('discovery normalizes prices, parameter labels and provider limits',async t=>{
+  const {state,change}=await fixture(t);
+  state.catalog=[
+    {id:'org/qwen-35b-a3b',name:'Qwen',context_length:131072,top_provider:{max_completion_tokens:8192},
+      pricing:{prompt:'0.00000012',completion:'0.0000008'},architecture:{input_modalities:['text','image']},
+      supported_parameters:['tools','reasoning']},
+    {id:'org/unknown',pricing:{prompt:'-1',completion:''}},
+    {id:'org/chat',parameter_count:7500000000,pricing:{prompt:'0',completion:0.000002}}];
+  const {models:[first,unknown,known]}=await change({action:'discover',id:'test'});
+  assert.deepEqual(first,{id:'org/qwen-35b-a3b',name:'Qwen',context:131072,maxTokens:8192,
+    input:0.12,output:0.8,vision:true,tools:true,reasoning:true,size:'35B',inferredSize:true});
+  assert.equal(unknown.input,null);
+  assert.equal(unknown.output,null);
+  assert.equal(unknown.size,null);
+  assert.equal(known.size,'7.5B');
+  assert.equal(known.inferredSize,false);
+  assert.equal(known.input,0);
+  assert.equal(known.output,2);
+});
+
 test('discovery and explicit permissions avoid exposing credentials or enabling automatic cloud',async t=>{
   const {cloud,cloudFile,change,save,grant,list,chat,state,url}=await fixture(t);
   const id='test/org/chat';
@@ -103,6 +123,30 @@ test('discovery and explicit permissions avoid exposing credentials or enabling 
   assert.throws(()=>change({action:'provider',id:'test',kind:'custom',baseUrl:'https://other.invalid/v1'}));
   change({action:'remove',id:'test'});
   assert.equal(await chat(),404);
+});
+
+test('free models accept explicit zeros and still track usage after a budget is exhausted',async t=>{
+  const {change,save,grant,chat,cloud}=await fixture(t);
+  const model='google/gemma-4-26b-a4b-it:free',id='test/'+model;
+  const config={action:'model',id:'test',model,contextWindow:262144,maxTokens:32768,quality:50,input:0,output:0};
+  for(const bad of [null,undefined,'',-1,NaN])assert.throws(()=>change({...config,input:bad}));
+  change(config);
+  save();
+  assert.equal(await chat(id),404);
+  grant('primary','direct',{models:['test/org/chat',id]});
+  assert.equal(await chat(),200);
+  const spent=cloud.report().costs.today;
+  assert.ok(spent>0);
+  save({daily:0});
+  grant('primary','direct',{models:['test/org/chat',id],monthly:0});
+  assert.equal(await chat(),402);
+  assert.equal(await chat(id),200);
+  const costs=cloud.report().costs;
+  assert.equal(costs.today,spent);
+  const row=costs.models.find(m=>m.model===model);
+  assert.equal(row.usd,0);
+  assert.equal(row.input,120);
+  assert.equal(row.output,20);
 });
 
 test('local-first fallback is opt-in and does not change local-only, manual routes or other clients',async t=>{
