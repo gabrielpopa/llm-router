@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Router · Overview</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script></head>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script><script defer src="/cloud.js"></script></head>
 <body>
 <header><div class="wrap row">
 <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#414bd9"/><path d="M8 18h5c6 0 4-9 10-9h4M13 18c6 0 4 9 10 9h4" stroke="white" stroke-width="2.5"/><g fill="white"><circle cx="9" cy="18" r="3"/><circle cx="26" cy="9" r="3"/><circle cx="26" cy="27" r="3"/></g></svg>Model Router</div>
@@ -24,7 +24,12 @@
 <div id="servers"><p>Checking servers…</p></div></section>
 </div>
 <section class="panel bottom">
-<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button><button>Benchmarks</button></nav>
+<nav><button class="on">Models</button><button>Recent requests</button><button>Active <span id="active">0</span></button><button>Clients</button><button>Benchmarks</button><button>Providers</button><button>Costs</button><button>Policies</button></nav>
+<section id="cloud-panel" hidden>
+<div class="row"><h2 id="cloud-title"></h2><div class="row" id="cloud-controls"></div></div>
+<p role="status" id="cloud-status"></p>
+<div id="cloud-content"></div>
+</section>
 <section id="bench-panel" hidden>
 <div class="row"><h2>Model performance</h2><div class="row">
 <button id="bench-settings">Settings</button><button id="bench-run" class="primary">Run benchmark</button></div></div>
@@ -100,5 +105,14 @@
 <small>Run <code>~/router/routes unlock</code> on the router host.</small>
 <p role="alert" id="bench-error"></p>
 <button class="primary" id="bench-submit">Confirm</button>
+</form></dialog>
+<dialog id="cloud-dialog" aria-labelledby="cloud-heading">
+<form id="cloud-form" autocomplete="off">
+<div class="row"><h2 id="cloud-heading"></h2><button type="button" id="cloud-close" aria-label="Close cloud settings">✕</button></div>
+<div id="cloud-fields"></div>
+<label>Edit code<input name="code" type="password" required autocomplete="off"></label>
+<small>Run <code>~/router/routes unlock</code> on the router host.</small>
+<p role="alert" id="cloud-error"></p>
+<button class="primary" id="cloud-submit">Save</button>
 </form></dialog>
 </body></html>

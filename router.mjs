@@ -1,3 +1,5 @@
+import {Cloud,cloudModels,cloudChoices,policies} from './cloud.mjs';
+import {CloudError} from './costs.mjs';
 import {Benchmarks} from './benchmarks.mjs';
 import {defaults,modelKey} from './performance.mjs';
 import { discover, catalogEntries, order } from './orchestration.mjs';
@@ -92,6 +94,7 @@ async function inspect(targets, details = false) {
   const pending = new Map();
   return Promise.all(Array.from(targets.values(), async target => {
     const { baseUrl, keyEnv, id, model, followLoaded } = target;
+    if(target.external)return {id,model,status:'USE PROVIDERS',context:null};
     const source = JSON.stringify([baseUrl, keyEnv]);
     if (!pending.has(source)) pending.set(source, probe(target));
     const { models, status, latencyMs, detail } = await pending.get(source);
@@ -147,8 +150,10 @@ async function listModels(targets,client,p,manager) {
   return entries.concat(catalog(rows,p,targets),catalogEntries(await inventory));
 }
 
-function buildTargets(routes, env, key) {
+function buildTargets(routes, env, key, managed=false) {
   return new Map(routes.map(route => {
+    if(managed && !local(route) && new URL(route.baseUrl).hostname!=='localhost')
+      return [route.id,{...route,external:true}];
     const token = secret(env, route.keyEnv);
     if (token === key) throw Error('Use separate router and upstream keys');
     return [route.id, { ...route, token }];
@@ -159,7 +164,7 @@ export function createRouter(routes, env, file, options = {}) {
   const key = secret(env, 'ROUTER_API_KEY');
   const scheduler = new Scheduler();
   const manager = new ModelManager(scheduler,options.management);
-  let targets = buildTargets(routes, env, key);
+  let targets = buildTargets(routes, env, key,options.cloudFile);
   const revision = () => {
     const stat = statSync(file, { bigint: true });
     return stat.ino + ':' + stat.mtimeNs;
@@ -170,10 +175,14 @@ export function createRouter(routes, env, file, options = {}) {
     const next = revision();
     if (version === next) return;
     const local = existsSync('.env') ? parseEnv(readFileSync('.env', 'utf8')) : {};
-    targets = buildTargets(loadRoutes(file), { ...env, ...local }, key);
+    targets = buildTargets(loadRoutes(file), { ...env, ...local }, key,options.cloudFile);
     version = next;
   }
 
+  const cloud=options.cloudFile && options.stats?.costs && new Cloud(options.cloudFile,options.clientFile,options.stats.costs,()=>{
+    if(file)refresh();
+    return targets;
+  },key);
   const learning=options.stats?.learning;
   const benchmarks=learning && new Benchmarks(learning,scheduler,manager,()=>{
     if(file)refresh();
@@ -181,13 +190,13 @@ export function createRouter(routes, env, file, options = {}) {
   });
   const server = http.createServer(async (req, res) => {
     const resource = req.url.split('?')[0];
-    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
+    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/cloud.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
       try {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
           vpnSubnet:env.ROUTER_DASHBOARD_VPN_SUBNET,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
-          file,benchmarks,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
+          file,benchmarks,cloud,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
           return targets.get(id);
         },health:id=>{
@@ -212,14 +221,26 @@ export function createRouter(routes, env, file, options = {}) {
       try { refresh(); }
       catch { return fail(res, 503, 'Check routes.json and .env'); }
     }
-    const allowed=new Map([...targets].filter(([,target])=>permits(client,target)));
+    const allowed=new Map([...targets].filter(([,target])=>!target.external && permits(client,target)));
+    let access={targets:[],automatic:false};
+    if(cloud)try{access=cloud.access(client);}catch{ /* Local inference remains available. */ }
     const path = req.url.split('?')[0];
     if (req.method === 'GET' && path === '/health') {
       if (client.name!=='primary') return fail(res,403,'Primary key required');
       return json(res, 200, { service: 'llm-router', uptime: Math.floor(process.uptime()), routes: await inspect(targets) });
     }
     if (req.method === 'GET' && path === '/v1/models') {
-      return json(res, 200, { object: 'list', data: await listModels(allowed,client,p,manager) });
+      const data=await listModels(allowed,client,p,manager);
+      const extras=cloudModels(access,data).filter(m=>!targets.has(m.id));
+      if(access.automatic){
+        const alias=extras.find(m=>m.id===access.grant.mode);
+        const index=data.findIndex(m=>m.id==='auto'&&m.virtual);
+        if(alias && !targets.has('auto')){
+          const auto={...alias,id:'auto'};
+          if(index>=0)data[index]=auto;else data.push(auto);
+        }
+      }
+      return json(res,200,{object:'list',data:data.concat(extras)});
     }
     if (req.method !== 'POST' || !paths.has(path)) return fail(res, 404, 'Unknown endpoint');
 
@@ -244,11 +265,15 @@ export function createRouter(routes, env, file, options = {}) {
     const direct=targets.get(alias);
     const installed=alias==='catalog' && !direct && body.model.startsWith('catalog/');
     if(installed && path!=='/v1/chat/completions')return fail(res,400,'Catalog models require Chat Completions');
-    const smart=!direct && virtual(body.model,p);
-    if (!installed && !smart && (!direct || (!direct.followLoaded && body.model!==alias))) return fail(res,404,'Unknown model');
+    const explicit=access.targets.find(t=>t.publicId===body.model);
+    const mode=!direct && access.automatic && (body.model==='auto'?access.grant.mode:policies.includes(body.model)&&body.model);
+    const smart=!direct && (mode || virtual(body.model,p));
+    if(explicit && path!=='/v1/chat/completions')return fail(res,400,'Cloud providers require Chat Completions');
+    if (!explicit && !installed && !smart && (!direct || (!direct.followLoaded && body.model!==alias))) return fail(res,404,'Unknown model');
     if (smart && path!=='/v1/chat/completions') return fail(res,400,'Virtual models require Chat Completions');
+    if(direct?.external)return fail(res,403,'Migrate external routes to Providers to enable spending controls.');
     if (direct && !allowed.has(alias)) return fail(res,403,'Route not allowed');
-    const presetName=body.model.startsWith(alias+'/@') ? body.model.slice(alias.length+2) : null;
+    const presetName=direct && body.model.startsWith(alias+'/@') ? body.model.slice(alias.length+2) : null;
     const preset=presetName && Object.hasOwn(direct?.presets??{},presetName) ? direct.presets[presetName] : null;
     if (presetName!==null && (!preset || client.name!=='primary' || path!=='/v1/chat/completions'))
       return fail(res,403,'Preset unavailable to this client or endpoint');
@@ -257,18 +282,20 @@ export function createRouter(routes, env, file, options = {}) {
     benchmarks?.interrupt();
     const tracking=options.stats?.track(direct || {id:alias},res,client.name,preset||installed?body.model:alias);
     let choices;
-    if(installed){
+    if(explicit){
+      choices=[{id:explicit.id,model:explicit.model,cloud:explicit}];
+    }else if(installed){
       const groups=await discover(manager,allowed,client,body.model);
       const matches=groups.get(body.model);
       if(!matches)return fail(res,404,'Model unavailable. Check your grants and refresh the catalog.');
       choices=order(matches,scheduler).map(({target,m})=>({id:target.id,model:m.model,entry:m}));
       if(!choices.length)return fail(res,409,matches[0].reason);
     } else if (smart) {
-      const members=[...allowed.values()].filter(r=>p.members.includes(r.id) && local(r) && !manager.job(r));
+      const members=[...allowed.values()].filter(r=>mode!=='cloud-only' && p?.members.includes(r.id) && local(r) && !manager.job(r));
       const rows=(await inspect(members,true)).filter(r=>permits(client,allowed.get(r.id),r.model));
       let metrics=new Map();
       try{metrics=learning?.metrics()??metrics;}catch{ /* History is optional. */ }
-      if(preferences.cold && body.model==='auto'){
+      if(preferences.cold && body.model==='auto' && mode!=='cloud-only'){
         const groups=await discover(manager,new Map(members.map(t=>[t.id,t])),client);
         for(const options of groups.values())for(const {target,m,busy,reason} of options){
           if(m.loaded || busy || reason || scheduler.load(target))continue;
@@ -279,14 +306,15 @@ export function createRouter(routes, env, file, options = {}) {
             ...capabilities(target,{id:m.model,context_length:m.context})});
         }
       }
-      choices=rank(body.model,rows,p,allowed,scheduler,body,metrics,preferences);
+      choices=p?rank(mode?'auto':body.model,rows,p,allowed,scheduler,body,metrics,preferences):[];
+      if(mode)choices=cloudChoices(access,mode,body,choices,preferences.exclude);
       if (!choices.length) return fail(res,503,'No permitted online model matches this request');
-      if (!p.fallback) choices=choices.slice(0,1);
+      if(p && !p.fallback)choices=choices.slice(0,1);
     } else choices=[{id:alias,model:direct.model}];
 
     for (const [index,row] of choices.entries()) {
       if (res.destroyed) return;
-      const target=allowed.get(row.id);
+      const target=row.cloud || allowed.get(row.id);
       const retry=index+1<choices.length;
       const slot=scheduler.slot(target);
       if(manager.job(target) && !slot.exclusive) {
@@ -307,6 +335,24 @@ export function createRouter(routes, env, file, options = {}) {
       try {
         if (res.destroyed) return;
         if (tracking) tracking.item.queued=false;
+        if(row.cloud){
+          const current=identify(req.headers.authorization,key,options.clientFile);
+          if(!current || current.name!==client.name)return fail(res,401,'Client key revoked');
+          const {payload:request,settle}=cloud.reserve(current,access,target,body);
+          if(tracking){tracking.item.model=row.model;tracking.item.requested=body.model;tracking.item.attempts++;}
+          if(smart && learning){
+            try{learning.decide(body.model,row);}catch{}
+          }
+          res.setHeader('x-router-route',target.id);
+          // Keep the reservation if the stream ends without billable usage.
+          let rejected=false,outcome;
+          try{
+            outcome=await forward(target,path,request,res,tracking,false);
+            rejected=[400,401,403,404,422,429].includes(outcome?.status??res.statusCode);
+          }finally{settle(res.writableFinished?tracking?.usage():null,rejected);}
+          if(outcome && !res.destroyed)return fail(res,outcome.status,'Cloud provider returned HTTP '+outcome.status);
+          return;
+        }
         if (waiting || index>0) {
           try {
             if (file) refresh();
@@ -370,6 +416,7 @@ export function createRouter(routes, env, file, options = {}) {
         if (outcome.retry) { res.removeHeader('x-router-route'); continue; }
         return fail(res,outcome.status,outcome.message || 'Upstream unavailable');
       } catch (error) {
+        if (!res.destroyed && error instanceof CloudError)return fail(res,error.status,error.message);
         if (!res.destroyed && error instanceof ManagementError) return fail(res,error.status,error.message);
         if (!res.destroyed) return fail(res,502,'Unable to forward request');
       } finally { release(); }
@@ -446,7 +493,7 @@ if (import.meta.main) {
   } else {
     const { openStats } = await import('./stats.mjs');
     const { dashboard } = await import('./dashboard.mjs');
-    const server = createRouter(routes, process.env, file, { stats:openStats(), dashboard, policyFile:'routing.json', clientFile:'.clients.json' });
+    const server = createRouter(routes, process.env, file, { stats:openStats(), dashboard, cloudFile:'.cloud.json', policyFile:'routing.json', clientFile:'.clients.json' });
     server.listen(port, host, () => {
       const lanHost = process.env.ROUTER_LAN_HOST;
       if (lanHost && lanHost !== host) {

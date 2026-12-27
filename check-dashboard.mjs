@@ -69,6 +69,41 @@ try{
   await page.screenshot({path:'/tmp/router-phase3.png',fullPage:true});
   await page.getByText('7d',{exact:true}).click();
   await page.getByText('Every 6 hours').waitFor();
+  const cloud=page.locator('#cloud-dialog');
+  const saveCloud=async()=>{
+    await cloud.locator('[name=code]').fill('demo-code');
+    await page.click('#cloud-submit');
+  };
+  await page.getByText('Providers',{exact:true}).click();
+  await page.getByText('Add provider',{exact:true}).click();
+  await cloud.locator('[name=kind]').selectOption('custom');
+  await cloud.locator('[name=baseUrl]').fill(baseUrl);
+  await cloud.locator('[name=token]').fill('dummy-cloud');
+  await cloud.locator('[name=enabled]').check();
+  await saveCloud();
+  await page.getByText('Discover models',{exact:true}).click();
+  await saveCloud();
+  await cloud.locator('[name=model]').waitFor();
+  for(const [name,value] of Object.entries({maxTokens:'100',input:'1',output:'2'}))
+    await cloud.locator('[name='+name+']').fill(value);
+  await saveCloud();
+  await page.getByText('custom/deepseek-v4.1-flash-1214',{exact:true}).waitFor();
+  await page.getByText('Cloud settings',{exact:true}).click();
+  await cloud.locator('[name=enabled]').check();
+  await cloud.locator('[name=monthly]').fill('2');
+  await saveCloud();
+  await page.locator('#cloud-status').filter({hasText:'Cloud enabled'}).waitFor();
+  await page.getByText('Policies',{exact:true}).click();
+  await page.locator('#cloud-panel').getByText('Configure',{exact:true}).click();
+  await cloud.locator('[name=mode]').selectOption('direct');
+  await cloud.locator('[name=models]').check();
+  await saveCloud();
+  await page.getByText(/primary · Explicit cloud models only/).waitFor();
+  await page.getByText('Costs',{exact:true}).click();
+  await page.getByText('Recent charges',{exact:true}).waitFor();
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
+  await page.setViewportSize({width:1350,height:940});
   await page.getByText('Benchmarks',{exact:true}).click();
   await page.getByText(/Schedule off/).waitFor();
   await page.click('#bench-settings');
@@ -213,7 +248,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   assert.deepEqual(errors,[]);
-  console.log('Chrome passed: benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+  console.log('Chrome passed: cloud providers, policies, costs, benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
 } finally {
   await browser?.close();
   server.kill();

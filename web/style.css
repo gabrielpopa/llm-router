@@ -134,3 +134,15 @@ nav{overflow-x:auto}
 #bench-error{color:var(--red)}
 #bench-submit{width:100%}
 @media(max-width:620px){#bench-panel{padding:14px}#bench-panel button{padding:6px 9px}}
+#cloud-panel{padding:18px 22px}
+#cloud-panel .row{flex-wrap:wrap}
+#cloud-panel h3{margin:14px 0 6px}
+.cloud-block,.cloud-line{padding:10px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.cloud-block .cloud-line{margin-top:12px}
+#cloud-dialog{width:min(500px,95vw);max-height:92vh}
+#cloud-dialog select{display:block;width:100%;margin-top:5px}
+#cloud-dialog .check{overflow-wrap:anywhere}
+#cloud-error{color:var(--red)}
+#cloud-submit{width:100%}
+.cost-chart{height:94px;display:flex;align-items:end;gap:4px;border-bottom:1px solid var(--line)}
+.cost-chart div{background:var(--blue);flex:1;border-radius:4px 4px 0 0}

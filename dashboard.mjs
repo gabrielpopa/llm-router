@@ -1,3 +1,4 @@
+import {CloudError} from './costs.mjs';
 import { isIPv4 } from 'node:net';
 import { clientList, changeClient, ClientError } from './keys.mjs';
 import { readFileSync, writeFileSync, renameSync, statSync } from 'node:fs';
@@ -20,8 +21,8 @@ function authorized(value) {
   } catch { return false; }
 }
 
-const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
-export async function dashboard(req,res,{stats,file,clientFile,benchmarks,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
+const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']],['/cloud.js',['cloud.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
+export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
   const send = (code,body) => {
     res.writeHead(code,{'content-type':'application/json'});
     res.end(JSON.stringify(body));
@@ -59,6 +60,9 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,health
   if (req.method==='GET' && url.pathname==='/dashboard/stats') {
     return send(200,stats.report(url.searchParams.get('range') || '24h'));
   }
+  const provider=url.pathname==='/dashboard/cloud';
+  if(provider && !cloud)return send(503,{error:'Cloud configuration unavailable.'});
+  if(provider && req.method==='GET')return send(200,cloud.report());
   const bench=url.pathname==='/dashboard/benchmarks';
   if(bench && !benchmarks)return send(503,{error:'Statistics are disabled'});
   if(bench && req.method==='GET')return send(200,benchmarks.report());
@@ -85,7 +89,7 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,health
       throw error;
     }
   }
-  if (req.method==='POST' && (bench || keys || ['/dashboard/routes','/dashboard/library'].includes(url.pathname))) {
+  if (req.method==='POST' && (provider || bench || keys || ['/dashboard/routes','/dashboard/library'].includes(url.pathname))) {
     if (!authorized(req.headers['x-edit-code'])) return send(403,{error:'Run ~/router/routes unlock for a fresh edit code.'});
     let raw='';
     req.setEncoding('utf8');
@@ -94,6 +98,13 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,health
       if(raw.length>16384) return send(413,{error:'Form too large'});
     }
     const input=JSON.parse(raw);
+    if(provider){
+      try{return send(200,await cloud.change(input));}
+      catch(e){
+        if(e instanceof CloudError)return send(e.status,{error:e.message});
+        throw e;
+      }
+    }
     if(bench){
       try{benchmarks.change(input);return send(200,{ok:true});}
       catch{return send(400,{error:'Check the settings, idle state and model loading policy.'});}

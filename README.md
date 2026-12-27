@@ -145,7 +145,7 @@ server. The response body and streamed events retain the upstream ID.
 | `router/local-only` | Automatic selection restricted to the configured local servers |
 | `router/pool/<model-id>` | Appears when two members host the same ID. Least loaded first, alternating ties |
 
-All virtual choices currently use local routes. The router filters
+These choices use local routes by default. Cloud policies can change auto. The router filters
 by the client's permissions, availability, requested output limit, images,
 tools and reasoning. Unknown tool support preserves previous Pi behavior.
 The advertised context is the smallest eligible window except for
@@ -510,6 +510,21 @@ api, and apiKey. Use a literal key or $ROUTER_API_KEY. Restart Pi. Run
 The extension discovers the list at startup and on refresh, so the route
 CLI leaves this provider's static list empty. Fixed routes keep their IDs.
 
+### Remembering the last interactive model
+
+The Pi extension stores the provider and model ID from interactive selections
+in `router-last-model.json` in the Pi agent directory. No API key is saved
+there. On a fresh interactive startup, it restores that choice if it is
+available and in scope, including cloud and virtual models. Explicit model,
+provider, scope and session arguments take priority. Print, JSON and RPC
+runs do not use or change the preference.
+
+If the saved choice disappears, Pi uses a sole loaded router model or
+asks which loaded model to use. It ignores duplicate catalog entries.
+An automatic fallback leaves the saved choice intact. Delete the preference
+file to forget the saved selection. If you also use `sync-models.ts`, keep
+its manual commands but disable its automatic startup switch.
+
 ## Connect Pi with a static list
 
 In a second terminal set ROUTER_API_KEY to the same generated secret.
@@ -538,27 +553,99 @@ For manual edits to routes.json, regenerate the Pi entry when the
 advertised models or limits change. Pi uses the generated list, so adding
 an upstream does not require adding a provider.
 
-## Optional OpenAI API route
+## Optional cloud providers and spending limits
 
-Add OPENAI_API_KEY to .env and append this object to the routes.json array,
-with a comma after the preceding object:
+The default configuration is local only. Neither startup, model listing,
+health checks nor benchmarks contact managed cloud providers. Pi continues
+to use the same router API key. Only the router stores provider credentials.
+On DietPi open the dashboard and get the ten-minute edit code with
+`ssh dietpi '~/router/routes unlock'`. For sensitive actions prefer an
+SSH tunnel, since plain HTTP exposes keys and codes to network observers.
 
-```json
-{
-  "id": "cloud-mini",
-  "baseUrl": "https://api.openai.com/v1",
-  "model": "gpt-4.1-mini",
-  "keyEnv": "OPENAI_API_KEY",
-  "contextWindow": 128000,
-  "maxTokens": 8192
-}
-```
+1. In **Providers → Add provider**, choose an API, enter a short provider ID
+   and its API key, then enable that connection. Each provider ID has one
+   fixed endpoint. To change it, create a new provider and grant access again.
+2. **Discover models** sends an authenticated model list request even when
+   inference is disabled. Choose a result or use **Add model** manually.
+   Publish only Chat Completions models. Check context, max output, tool,
+   image and reasoning support and both USD prices per million tokens.
+   Confirm any prefilled rates. Prices do not update automatically.
+3. In **Cloud settings**, set daily and monthly limits and enable cloud
+   inference. Choose an optional reference model for local savings.
+4. In **Policies**, select the primary key or a named client, check the exact
+   published IDs it can use and choose a policy. Start with **Explicit cloud
+   models only**. All clients, including primary, start without access.
+   Rotating or revoking a named client invalidates its cloud authorization.
+   Removing a model or provider clears the corresponding permissions.
+5. Refresh `/model` in Pi. A model published as `openai/<model-id>` is
+   selected as `router/openai/<model-id>`. Upstream IDs can include slashes.
+   No Codex installation or subscription login is used.
 
-These are conservative client limits. Use an API model available to your
-project that supports Chat Completions. Selecting cloud-mini sends the
-submitted conversation, including any tool results or code, to OpenAI
-and incurs API charges. Switching to it mid-session can include previous
-local messages. Start a fresh session to keep that history local.
+The service uses OpenAI-compatible Chat Completions over HTTPS. Custom
+endpoints must include their API prefix. Plain HTTP is accepted only on
+loopback. Compatibility varies by model and provider. See the provider
+references for [OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/),
+[Anthropic](https://platform.claude.com/docs/en/api/openai-sdk),
+[Google](https://ai.google.dev/gemini-api/docs/openai),
+[OpenRouter](https://openrouter.ai/docs/api/reference/overview),
+[DeepSeek](https://api-docs.deepseek.com/) and
+[Groq](https://console.groq.com/docs/openai). The Anthropic connection
+uses its compatibility layer rather than native Messages features.
+Provider HTTP errors are redacted. Cloud routes accept one completion per
+request. The router requests token usage in streams.
+
+### Routing privacy
+
+A cloud request can send the full conversation, including past local
+messages, files and tool results. Use a separate router key for each app
+and a fresh conversation when switching trust boundaries. Automatic
+access requires checking the confirmation box in **Policies**. It enables
+the four aliases below and sets the selected policy for `router/auto`.
+An explicit model request stays on its chosen provider. Other local
+strategies, including `router/local-only`, never select cloud providers.
+
+| Alias | Selection |
+| --- | --- |
+| `local-first` | Try eligible local models before sending to cloud. Existing retry and fallback rules apply. |
+| `quality-first` | Compare the configured cloud preference (0–100) with the local weighted score. |
+| `cheapest` | Count local inference as zero and sort cloud options by estimated input and output cost. |
+| `cloud-only` | Use only permitted cloud models, starting with the lowest estimated cost. |
+
+The cost comparison approximates input as JSON bytes divided by four and
+uses the output limit or 512 tokens. The router does not replay a dispatched
+cloud call on another provider. If a budget rejects the selected model the
+router returns HTTP 402. Inference stays local unless a compatible provider,
+published model and client permission are all enabled.
+
+Existing external routes in routes.json need migration to **Providers**
+so they cannot bypass permissions or budgets. Use private IPv4 literals
+or loopback for ordinary LAN routes. The running service marks other hosts
+as **USE PROVIDERS**. The separate CLI route status command probes its
+configured routes directly. Keep credentials and client permissions for
+each router installation separate. The private .cloud.json file contains
+credentials in plaintext, uses mode 0600 and is excluded from Git.
+Anyone who can view the dashboard can see provider names, policies and
+cost figures. Edit codes are required for changes and discovery.
+
+### Reading Costs
+
+Budgets use UTC calendar days and months. Blank means unlimited, zero
+blocks paid usage. The global and per-client limits both apply. SQLite
+reserves the configured input context and maximum requested output at
+the configured rates in one transaction before dispatch. A small prompt
+can still exceed a tight limit. Reported usage replaces that reservation.
+Missing usage or an interrupted stream keeps the reservation as
+**unconfirmed**. A process crash can leave a **reserved** row. Known
+rejections such as invalid credentials release the hold. Charges are
+tracked per router installation and client name, including after rotation.
+
+These are estimates based on input and output token rates. Special fees,
+caching discounts, provider pricing tiers, taxes and other API activity
+can change the invoice. Set provider-side limits as well. **Costs** shows
+today, month to date, a 30-day chart, monthly model and client summaries,
+and the last 50 charges. The ledger persists in router.sqlite. Local
+savings estimate the price of successful local traffic with reported
+usage at the selected reference rates over retained monthly history.
 
 ## Scope and tests
 
@@ -570,7 +657,7 @@ static contextWindow, so keep that value aligned with the server.
 POST /v1/chat/completions, /v1/responses, /v1/completions and /v1/embeddings
 accept JSON up to 16 MiB. The upstream must implement the selected endpoint.
 The router does not translate protocols, forward query parameters or relay
-custom client headers. Upstream error bodies pass through. The upstream
+custom client headers. Local upstream error bodies pass through. The upstream
 socket has a five-minute inactivity timeout.
 
 Run `node --test` or `TEST_PI=1 node --test` with Pi installed for the

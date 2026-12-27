@@ -34,6 +34,11 @@ export function forward(target,path,body,res,tracking,retry) {
         reply.destroy();
         return done({status:502,message:'Upstream redirect refused'});
       }
+      // A provider error may echo a credential or include account information.
+      if(target.publicId && reply.statusCode>=400){
+        reply.destroy();
+        return done({status:reply.statusCode,message:'Cloud provider rejected the request'});
+      }
       if(retry && [429,502,503,504].includes(reply.statusCode)) {
         reply.destroy();
         return done({retry:true,status:reply.statusCode});

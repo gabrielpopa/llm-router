@@ -12,3 +12,5 @@ router.sqlite*
 .clients.json*
 
 .router.lock
+
+.cloud.json*

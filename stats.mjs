@@ -1,3 +1,4 @@
+import {costStore} from './costs.mjs';
 import { performanceStore } from './performance.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { closeSync, openSync } from 'node:fs';
@@ -104,7 +105,7 @@ export function openStats(file = 'router.sqlite') {
     }
     res.once('finish', finish);
     res.once('close', finish);
-    return { item, observe };
+    return { item, observe, usage:()=>({input,output}) };
   }
   function report(range = '24h') {
     if (!Object.hasOwn(periods, range)) throw Error('Use 1h, 24h, 7d or 30d');
@@ -125,5 +126,5 @@ export function openStats(file = 'router.sqlite') {
       recent: db.prepare('SELECT * FROM requests WHERE started >= ? ORDER BY started DESC LIMIT 50').all(since)
     };
   }
-  return { track, report, learning, close: () => db.close() };
+  return { track, report, learning, costs:costStore(db), close: () => db.close() };
 }

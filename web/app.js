@@ -82,7 +82,7 @@ function chart(){
   $('unit').textContent=({'1h':'Per minute','24h':'Per hour','7d':'Every 6 hours','30d':'Per day'})[range];
 }
 function renderTable(){
-  if(tab===4)return;
+  if(tab>=4)return;
   const table=node('table'), rows=[stats.models,stats.recent,stats.active,stats.clients][tab];
   const titles=[['Model','Requests','Input tokens','Output tokens','Tokens/s','First token','Duration','Errors'],
     ['Model','Client','Requested','Attempts','Started','Status','Input','Output','Tokens/s','First token','Duration'],
@@ -165,7 +165,7 @@ async function health(){
   }catch{$('alert').textContent='Server checks failed. Retrying shortly.';}
   finally{pendingHealth=false;}
 }
-function refresh(){refreshStats();health();if(tab===3)loadKeys();if(tab===4)refreshBenchmarks();}
+function refresh(){refreshStats();health();if(tab===3)loadKeys();if(tab===4)refreshBenchmarks();if(tab>=5)refreshCloud();}
 $('refresh').onclick=refresh;
 $('measure').onchange=chart;
 $('ranges').onclick=e=>{
@@ -173,7 +173,7 @@ $('ranges').onclick=e=>{
   pick($('ranges'),e.target);range=e.target.textContent;refreshStats();
 };
 const nav=document.querySelector('nav');
-[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;$('bench-panel').hidden=i!==4;$('table').hidden=i===4;
+[...nav.children].forEach((btn,i)=>btn.onclick=()=>{pick(nav,btn);tab=i;$('key-panel').hidden=i!==3;$('bench-panel').hidden=i!==4;$('table').hidden=i>=4;$('cloud-panel').hidden=i<5;if(i>=5)refreshCloud();
   if(i===4)refreshBenchmarks();if(i===3)loadKeys();if(stats) renderTable();});
 
 const form=$('form'), f=form.elements;
