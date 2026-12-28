@@ -1,0 +1,9 @@
+{
+  "workstation": {
+    "baseUrl": "http://192.168.1.50:8080/v1",
+    "ssh": "workstation",
+    "power": false,
+    "mac": "02:00:00:00:00:01",
+    "broadcast": "192.168.1.255"
+  }
+}

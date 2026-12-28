@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 const {chromium}=createRequire(import.meta.url)('playwright');
 const cwd=mkdtempSync(join(tmpdir(),'router-browser-'));
 const write=(k,v)=>writeFileSync(join(cwd,k),v);
-let loaded=true;
+let loaded=true,engineSaved=false;
 const upstream=http.createServer(async(req,res)=>{
   const model='deepseek-v4.1-flash-1214';
   const send=data=>res.end(JSON.stringify(data));
@@ -27,8 +27,17 @@ const upstream=http.createServer(async(req,res)=>{
   if(req.url==='/props')return send({build_info:'Strata ds4-0.1'});
   if(req.url==='/health')return send({status:'ok',model,max_context:262144});
   if(req.url==='/metrics')return send({live:{state:'idle'}});
-  if(req.url==='/api/models')return send({loaded,restarts:true,can_unload:true,models:[
-    {file:'one.json',model,quant:'Maya-S',running:true,ok:true,settings:{context:262144},context_range:{min:4096,max:1048576}},
+  if(req.url==='/api/models/settings'){
+    let raw='';
+    for await(const chunk of req)raw+=chunk;
+    const input=JSON.parse(raw);
+    assert.deepEqual(input.settings.gpus,[0]);
+    assert.equal(input.settings.parallel,2);
+    if(!input.dry_run)engineSaved=true;
+    return send({command:'private',restarts:true});
+  }
+  if(req.url==='/api/models')return send({loaded,gpus:[{index:0,name:'GPU zero'},{index:1,name:'GPU one'}],restarts:true,can_unload:true,models:[
+    {file:'one.json',model,quant:'Maya-S',running:true,ok:true,settings:{context:262144,gpus:[0,1],parallel:1},context_range:{min:4096,max:1048576}},
     {file:'two.json',model:'glm-5.3-flash',quant:'EXL3-3.05bpw',ok:true,settings:{context:131072}},
     {file:'three.json',model:'deepseek-v4.1-flash',quant:'Maya-S',ok:false,settings:{context:65536}},
     {file:'four.json',model:'glm-5.3-flash',quant:'Maya-S24',ok:true,settings:{context:262144}}
@@ -74,6 +83,28 @@ try{
   await page.waitForSelector('.server');
   await page.waitForSelector('td');
   await page.screenshot({path:'/tmp/router-phase3.png',fullPage:true});
+  await page.locator('.server').filter({hasText:'maya'}).getByRole('button',{name:'Manage'}).click();
+  const host=page.locator('#host-dialog');
+  await host.getByText('GPU 1 · GPU one').click();
+  await host.locator('[name=parallel]').fill('2');
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await host.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  await page.fill('#host-code','wrong');
+  await host.getByText('Preview settings').click();
+  await host.getByText(/fresh edit code/).waitFor();
+  await page.fill('#host-code','demo-code');
+  await host.getByText('Preview settings').click();
+  await host.getByText(/Validated/).waitFor();
+  assert.equal(engineSaved,false);
+  await page.fill('#host-confirm','other');
+  const saveSettings=host.getByText('Confirm · Save settings');
+  assert.ok(await saveSettings.isDisabled());
+  await page.fill('#host-confirm','maya');
+  await saveSettings.click();
+  await host.getByText(/Settings saved/).waitFor();
+  assert.equal(engineSaved,true);
+  await page.click('#host-close');
+  await page.setViewportSize({width:1350,height:940});
   await page.getByText('7d',{exact:true}).click();
   await page.getByText('Every 6 hours').waitFor();
   const cloud=page.locator('#cloud-dialog');
@@ -335,7 +366,7 @@ try{
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=390));
   assert.deepEqual(errors,[]);
-  console.log('Chrome passed: virtual groups, simulation, cloud providers, policies, costs, benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
+  console.log('Chrome passed: server controls, virtual groups, simulation, cloud providers, policies, costs, benchmark scheduling and results, client key lifecycle, model library, presets, load/unload, chart, request table, add/edit/remove, mobile width.');
 } finally {
   await browser?.close();
   server.kill();

@@ -21,8 +21,8 @@ function authorized(value) {
   } catch { return false; }
 }
 
-const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']],['/cloud.js',['cloud.js','text/javascript']],['/virtual.js',['virtual.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
-export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,virtualDashboard,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
+const assets = new Map([['/', ['index.html','text/html']], ['/app.js',['app.js','text/javascript']],['/benchmarks.js',['benchmarks.js','text/javascript']],['/cloud.js',['cloud.js','text/javascript']],['/virtual.js',['virtual.js','text/javascript']],['/servers.js',['servers.js','text/javascript']], ['/style.css',['style.css','text/css']]]);
+export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,virtualDashboard,serverControl,health,manager,target,lanHost,vpnSubnet,password,allowLan=false}) {
   const send = (code,body) => {
     res.writeHead(code,{'content-type':'application/json'});
     res.end(JSON.stringify(body));
@@ -113,6 +113,10 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,
     }));
     return send(200,{revision,routes});
   }
+  if(req.method==='GET' && url.pathname==='/dashboard/host'){
+    try{return send(200,{revision,...await serverControl.read(target(url.searchParams.get('id')))});}
+    catch(e){if(e instanceof ManagementError)return send(e.status,{error:e.message});throw e;}
+  }
   if(req.method==='GET' && url.pathname==='/dashboard/library') {
     const route=target(url.searchParams.get('id'));
     if(!route) return send(404,{error:'Unknown route'});
@@ -123,7 +127,7 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,
       throw error;
     }
   }
-  if (req.method==='POST' && (provider || bench || keys || ['/dashboard/routes','/dashboard/library'].includes(url.pathname))) {
+  if (req.method==='POST' && (provider || bench || keys || ['/dashboard/routes','/dashboard/library','/dashboard/host'].includes(url.pathname))) {
     if (!authorized(req.headers['x-edit-code'])) return send(403,{error:'Run ~/router/routes unlock for a fresh edit code.'});
     let raw='';
     req.setEncoding('utf8');
@@ -154,6 +158,10 @@ export async function dashboard(req,res,{stats,file,clientFile,benchmarks,cloud,
     if(version!==revision) return send(409,{error:'Routes changed. Refresh and retry.'});
     const current=id && target(id);
     if(current && manager.job(current)) return send(409,{error:'Model change in progress.'});
+    if(url.pathname==='/dashboard/host'){
+      try{return send(200,await serverControl.change(current,input));}
+      catch(e){if(e instanceof ManagementError)return send(e.status,{error:e.message});throw e;}
+    }
     if(url.pathname==='/dashboard/library') {
       if (!current) return send(404,{error:'Unknown route'});
       if (readFileSync(file,'utf8')!==original) return send(409,{error:'Routes changed. Refresh and retry.'});

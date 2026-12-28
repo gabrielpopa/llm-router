@@ -193,3 +193,14 @@ nav{overflow-x:auto}
 #vm-sample{display:block;width:100%;margin:6px 0;padding:10px;font:inherit;font-weight:400;border-radius:8px;border:1px solid var(--line);resize:vertical}
 .vm-detected{color:var(--blue);font-weight:600}
 #vm-dialog [hidden]{display:none}
+.server .row{flex-wrap:wrap}
+#host-dialog{width:min(560px,95vw);max-height:92dvh;overflow-wrap:anywhere}
+#host-dialog .row{flex-wrap:wrap}
+#host-refresh{margin-left:auto}
+#host-dialog h3{margin:16px 0 8px}
+#host-dialog label{min-width:0}
+#host-dialog .host-gpu{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;margin:6px 0}
+.host-gpu input{width:auto;margin:0;min-height:0}
+#host-dialog .host-gpu:has(:checked){background:#f3f5ff;border-color:#acb3fa}
+#host-dialog form>button,#host-content>div:last-child>button{margin-top:12px;width:100%}
+#host-error{color:var(--red)}

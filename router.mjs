@@ -1,3 +1,4 @@
+import {ServerControl} from './servers.mjs';
 import {assigned,advertise,localInventory,inventoryOptions,publicGroup,plan,requirements} from './virtual.mjs';
 import {Cloud,cloudModels,cloudChoices,policies} from './cloud.mjs';
 import {CloudError} from './costs.mjs';
@@ -190,6 +191,7 @@ export function createRouter(routes, env, file, options = {}) {
     if(file)refresh();
     return targets;
   });
+  const serverControl=new ServerControl(manager,()=>{if(file)refresh();return targets;},options.serverControl);
   const store=options.stats?.virtuals;
   // The built-in task alias can only follow permitted local routing members.
   function taskGroup(client,p){
@@ -246,13 +248,13 @@ export function createRouter(routes, env, file, options = {}) {
   }
   const server = http.createServer(async (req, res) => {
     const resource = req.url.split('?')[0];
-    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/cloud.js', '/virtual.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
+    if (options.dashboard && (['/', '/app.js', '/benchmarks.js', '/cloud.js', '/virtual.js', '/servers.js', '/style.css'].includes(resource) || resource.startsWith('/dashboard/'))) {
       try {
         return await options.dashboard(req,res,{
           lanHost:env.ROUTER_LAN_HOST, password:env.ROUTER_DASHBOARD_PASSWORD,
           vpnSubnet:env.ROUTER_DASHBOARD_VPN_SUBNET,
           allowLan:env.ROUTER_DASHBOARD_ALLOW_LAN==='1',
-          file,benchmarks,cloud,virtualDashboard,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
+          file,benchmarks,cloud,virtualDashboard,serverControl,clientFile:options.clientFile,stats:options.stats,manager,target:id=>{
           if(file) refresh();
           return targets.get(id);
         },health:id=>{

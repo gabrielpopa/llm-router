@@ -69,6 +69,116 @@ Valid modes are `off`, `empty` and `replace`. Previously authorized
 on-demand presets keep their behavior until you save an automation
 policy. After that, its limits also apply to automatic presets.
 
+## Server management
+
+Open **Servers → Manage** on a local route. **Library** still handles
+model selection, load/unload, automation and presets. **Manage** controls
+startup settings, devices, service lifecycle and host power. Only controls
+supported by that server and its host binding appear.
+
+| Server | Available controls |
+| --- | --- |
+| Maya with the engine settings API | Current model's context, parallel slots, GPU selection, CPU threads, prompt chunk size and reserved VRAM where supported. GPU telemetry comes from the server. |
+| Linux llama.cpp with the supplied launcher | Start, stop, restart, context, slots, CPU threads, batch size, GPU layers and NVIDIA GPU visibility. |
+| Existing Linux systemd service | Start, stop and restart. Keep its existing startup configuration. |
+| Any bound LAN machine | Wake-on-LAN with a configured MAC and broadcast address. |
+| Linux host with explicit power permission | Reboot or power off the entire computer. |
+
+### Applying changes
+
+Run `~/router/routes unlock` on the router host, or
+`ssh dietpi '~/router/routes unlock'` for DietPi. Enter the edit code,
+change the values and choose **Preview settings**. Check the changes,
+type the route ID and confirm. Maya validates the complete settings in
+dry-run mode before saving. Saving its running model may restart the
+engine. The Linux helper validates the settings and saves them for the
+next service start. Preview cannot predict memory fit or guarantee a
+successful startup. Refresh after an action to check actual service state.
+
+The router checks its own active and queued requests across routes on
+the same IP. For disruptive actions on a running engine it also checks
+`/slots` for llama.cpp or `/metrics` for Maya and Strata. The router
+cannot see unrelated applications, external jobs on other ports or
+unsaved work. Power controls affect everyone on the machine. Manage
+hosts only over a trusted network or an SSH tunnel. The dashboard uses
+HTTP and the edit code authorizes changes.
+
+### Wake-on-LAN and SSH bindings
+
+Bindings are private to each router installation. Copy and adapt
+`servers.example.json` as `.servers.json` next to `routes.json`. Set
+permissions to 0600. The object key must be the route ID and `baseUrl`
+must match exactly. Only include the options you need.
+
+- Set `mac` and `broadcast` together for Wake-on-LAN. The router sends a
+  magic packet on UDP port 9. Use a router on the same LAN as the host.
+  Wake support must already be enabled on the machine.
+- Set `ssh` to an SSH host alias configured on that router. Use a
+  dedicated account or restricted key, an already verified host key
+  and noninteractive authentication. The SSH command always runs
+  `~/.local/bin/llm-router-host`. The browser cannot provide SSH commands,
+  credentials, executable paths, service names or arbitrary flags.
+- Leave `power` false unless you intend to allow whole-machine actions.
+  Reboot and power off require `power: true` in both configuration files
+  and permission from the host OS. The helper does not use sudo.
+- Bindings are read on demand. A changed route address invalidates the
+  old binding until the file is updated.
+
+### Linux host setup
+
+The helper needs Python 3 and systemd on the inference computer. Install
+the files **on that host** under the same account used for SSH. The
+example uses the route ID `workstation`. Run these commands from a copy
+of this repository or transfer the named files first.
+
+```sh
+install -d -m 700 ~/.local/bin ~/.config/llm-router
+install -m 700 llm-router-host ~/.local/bin/llm-router-host
+```
+
+For an **existing service**, create `~/.config/llm-router/workstation.json`
+with only its unit and permissions, for example
+`{"unit":"llama-server.service","system":true,"power":false}`.
+Omit `system` for user services. Use a service account with permission
+to manage only the intended unit. Do not start a second listener.
+
+For a **new managed llama.cpp service**, use this alternative setup.
+
+```sh
+install -d ~/.config/systemd/user
+install -m 644 llama-router@.service ~/.config/systemd/user/
+install -m 600 host.example.json ~/.config/llm-router/workstation.json
+```
+
+Edit the JSON on the host. Set the executable, model, listening address,
+port and API key file to the actual absolute paths and network settings.
+Keep the key in a separate restricted file. Check your build's
+[llama-server options](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md).
+Keep managed flags out of the base command. The helper appends them
+from the settings and uses `CUDA_VISIBLE_DEVICES` for selected NVIDIA
+devices when `nvidia-smi` is available. Leave numeric overrides null
+to use engine defaults.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now llama-router@workstation.service
+```
+
+For either setup, test the read-only status call from the router host.
+
+```sh
+printf '%s\n' '{"id":"workstation","action":"status"}' | ssh -T workstation '~/.local/bin/llm-router-host'
+```
+
+When using a dedicated SSH key you can restrict it on the inference host
+with `restrict,command="/home/USER/.local/bin/llm-router-host"` in
+`authorized_keys` using the actual absolute path. Keep the helper and its
+configuration writable only by the intended account. User services need
+a running user manager to remain available after logout. Settings saved
+through Manage live in `~/.config/llm-router/workstation.settings.json`.
+If the service cannot start, restore the previous settings or move this
+override aside and restart the service with the original configuration.
+
 ## Model library and on-demand loading
 
 Open [the dashboard](http://127.0.0.1:8787/) and select **Library** on a server.

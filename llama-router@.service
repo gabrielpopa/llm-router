@@ -1,0 +1,13 @@
+[Unit]
+Description=Managed llama.cpp server %i
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/llm-router-host run %i
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

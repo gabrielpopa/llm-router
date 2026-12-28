@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Model Router · Overview</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script><script defer src="/cloud.js"></script><script defer src="/virtual.js"></script></head>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script><script defer src="/benchmarks.js"></script><script defer src="/cloud.js"></script><script defer src="/virtual.js"></script><script defer src="/servers.js"></script></head>
 <body>
 <header><div class="wrap row">
 <div class="brand"><svg width="35" height="35" viewBox="0 0 36 36" fill="none" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#414bd9"/><path d="M8 18h5c6 0 4-9 10-9h4M13 18c6 0 4 9 10 9h4" stroke="white" stroke-width="2.5"/><g fill="white"><circle cx="9" cy="18" r="3"/><circle cx="26" cy="9" r="3"/><circle cx="26" cy="27" r="3"/></g></svg>Model Router</div>
@@ -173,5 +173,10 @@
 <div id="vm-results" role="status"></div>
 </form>
 <p id="vm-error" role="alert"></p>
+</dialog>
+<dialog id="host-dialog" aria-labelledby="host-title">
+<div class="row"><h2 id="host-title">Manage server</h2><button id="host-refresh">Refresh</button><button id="host-close" aria-label="Close server management">✕</button></div>
+<p id="host-notice" role="status"></p><div id="host-content"></div>
+<p id="host-action" role="status"></p><p id="host-error" role="alert"></p>
 </dialog>
 </body></html>

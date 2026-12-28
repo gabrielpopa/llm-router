@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Linux host helper. Read one JSON request from SSH, or launch a configured service."""
+import csv
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path.home() / ".config" / "llm-router"
+FLAGS = {"context": "--ctx-size", "parallel": "--parallel", "cpu_threads": "--threads",
+         "gpu_layers": "--gpu-layers", "batch": "--batch-size"}
+LIMITS = {"context": (1, 10485760), "parallel": (1, 128), "cpu_threads": (1, 1024),
+          "gpu_layers": (0, 10000), "batch": (1, 1048576)}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("Invalid host configuration or request")
+
+
+def run(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=24, check=True).stdout.strip()
+
+
+def devices():
+    fields = "index,name,memory.total,utilization.gpu,temperature.gpu,power.draw,power.limit"
+    try:
+        raw = run(["nvidia-smi", "--query-gpu=" + fields, "--format=csv,noheader,nounits"])
+        result = []
+        for row in csv.reader(raw.splitlines(), skipinitialspace=True):
+            gpu = {"index": int(row[0]), "name": row[1]}
+            for key, value in zip(["vram_gb", "util", "temp", "power", "power_limit"], row[2:]):
+                try:
+                    gpu[key] = float(value) / (1024 if key == "vram_gb" else 1)
+                except ValueError:
+                    pass
+            result.append(gpu)
+        return result
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+
+
+def validate(values):
+    require(isinstance(values, dict) and set(values) <= set(FLAGS) | {"gpus"})
+    for key, (low, high) in LIMITS.items():
+        value = values.get(key)
+        if value is not None:
+            require(type(value) is int and low <= value <= high)
+    ids = values.get("gpus")
+    if ids is not None:
+        require(isinstance(ids, list) and ids and all(type(i) is int and i >= 0 for i in ids))
+        require(len(set(ids)) == len(ids))
+
+
+def launch(config, settings):
+    argv = config.get("command")
+    require(isinstance(argv, list) and argv and all(isinstance(s, str) for s in argv))
+    require(os.path.isabs(argv[0]))
+    validate(settings)
+    for key, flag in FLAGS.items():
+        if settings.get(key) is not None:
+            argv.extend([flag, str(settings[key])])
+    if settings.get("gpus"):
+        os.environ["CUDA_VISIBLE_DEVICES"] = ",".join(map(str, settings["gpus"]))
+    os.execv(argv[0], argv)
+
+
+def handle(req):
+    name = req["id"]
+    require(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,62}", name))
+    action = req["action"]
+    path = ROOT / (name + ".json")
+    overrides = ROOT / (name + ".settings.json")
+    config = json.loads(path.read_text())
+    settings = json.loads(overrides.read_text()) if overrides.exists() else config.get("settings", {})
+    if action == "run":
+        launch(config, settings)
+    unit = config["unit"]
+    require(re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*\.service", unit))
+    ctl = ["systemctl", "--no-ask-password"]
+    if config.get("system") is not True:
+        ctl.append("--user")
+    state = run(ctl + ["show", "--property=ActiveState", "--value", unit])
+    power = config.get("power") is True
+    stamp = hashlib.sha256(json.dumps([config, settings, state], sort_keys=True).encode()).hexdigest()
+    if action == "status":
+        gpus = devices()
+        result = {"state": state, "power": power, "stamp": stamp, "gpus": gpus}
+        if config.get("command"):
+            validate(settings)
+            result["settings"] = {key: settings.get(key) for key in FLAGS}
+            result["settings"]["gpus"] = settings.get("gpus") or [gpu["index"] for gpu in gpus]
+        return result
+    require(req.get("stamp") == stamp)
+    if action in ("start", "stop", "restart"):
+        require(state in (("inactive", "failed") if action == "start" else ("active",)))
+        run(ctl + ["--no-block", action, unit])
+    elif action in ("reboot", "poweroff"):
+        require(power)
+        run(["systemctl", "--no-ask-password", "--no-block", action])
+    elif action in ("preview", "save"):
+        require(config.get("command"))
+        new = req["settings"]
+        validate(new)
+        if "gpus" in new:
+            require(set(new["gpus"]) <= {gpu["index"] for gpu in devices()})
+        elif "gpus" in settings:
+            new["gpus"] = settings["gpus"]
+        if action == "save":
+            with tempfile.NamedTemporaryFile(mode="w", dir=ROOT, delete=False) as tmp:
+                json.dump(new, tmp)
+            os.replace(tmp.name, overrides)
+    else:
+        raise ValueError("Unsupported action")
+    return {}
+
+
+if __name__ == "__main__":
+    try:
+        if len(sys.argv) == 3 and sys.argv[1] == "run":
+            handle({"action": "run", "id": sys.argv[2]})
+        else:
+            request = json.loads(sys.stdin.buffer.read(8193))
+            require(request["action"] != "run")
+            with (ROOT / ".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                print(json.dumps({"ok": True, **handle(request)}, allow_nan=False))
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError):
+        print('{"ok":false}')
+        sys.exit(1)

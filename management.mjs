@@ -15,13 +15,13 @@ const tag = value=>createHash('sha256').update(JSON.stringify(value)).digest('he
 const text = value=>typeof value==='string' && value.trim() && !/[\x00-\x1f\x7f]/.test(value);
 const positive = n=>Number.isSafeInteger(n) && n>0;
 
-async function call(target,path,body) {
+export async function call(target,path,body,timeout=body?180000:3500) {
   let response;
   try {
     response=await fetch(new URL(path,target.baseUrl),{
       method:body?'POST':'GET', redirect:'error',
       headers:{authorization:'Bearer '+target.token,'content-type':'application/json'},
-      body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(body?180000:3500)
+      body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(timeout)
     });
   } catch {
     throw new ManagementError(body?'Server disconnected during the change. Refresh before retrying.':'Cannot reach the model server.',503);

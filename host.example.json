@@ -1,0 +1,15 @@
+{
+  "unit": "llama-router@workstation.service",
+  "power": false,
+  "command": [
+    "/opt/llama.cpp/llama-server", "--model", "/srv/models/model.gguf",
+    "--host", "192.168.1.50", "--port", "8080", "--api-key-file", "/srv/llama/api-key"
+  ],
+  "settings": {
+    "context": 32768,
+    "parallel": 1,
+    "cpu_threads": null,
+    "gpu_layers": null,
+    "batch": null
+  }
+}

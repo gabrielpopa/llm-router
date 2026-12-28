@@ -15,7 +15,7 @@ let range='24h', tab=0, stats, revision, editing, action, formVersion;
 $('endpoint').textContent=location.host;
 async function api(path,body,code){
   const headers={'X-Router-Dashboard':'1'};
-  const opts={headers,signal:AbortSignal.timeout(path==='library'?510000:12000)};
+  const opts={headers,signal:AbortSignal.timeout(path==='library'||path==='host'?510000:12000)};
   if(body){
     headers['Content-Type']='application/json';
     if(code!==undefined)headers['X-Edit-Code']=code;
@@ -124,7 +124,7 @@ function serverCard(route){
   };
   const library=node('button','Library');
   library.onclick=()=>openLibrary(route.id);
-  head.append(node('h3',route.id),node('span',label,'badge '+(h.status==='ONLINE'?'good':'bad')),library,test,edit);
+  head.append(node('h3',route.id),node('span',label,'badge '+(h.status==='ONLINE'?'good':'bad')),control('Manage',()=>openHost(route.id)),library,test,edit);
   const model=node('div',h.model||h.detail||'No model detected','model');
   box.append(head,node('div',route.baseUrl,'address'),model);
   const details=[h.context?num(h.context)+' ctx':null,caps.vision?'Vision':null,caps.reasoning?'Thinking':null,
